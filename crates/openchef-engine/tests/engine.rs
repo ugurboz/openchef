@@ -1017,6 +1017,26 @@ async fn open_failure_tries_another_agent() {
     );
 }
 
+/// Chef's own pick is no pin of the user's: another agent takes over from it as well.
+#[tokio::test(flavor = "multi_thread")]
+async fn open_failure_of_chefs_pick_tries_another_agent() {
+    let h = harness().await;
+    h.claude.fail_next_open(openchef_runtime::Error::Start {
+        runtime: "claude",
+        message: "version 1.0 is too old".into(),
+    });
+    h.codex.push([Turn::editing("", write_done)]);
+    let id = h.run_task().await;
+    h.store
+        .set_chef_pick(&id, Some("opus".into()), None)
+        .await
+        .unwrap();
+    h.run(&id).await.unwrap();
+    let t = h.task(&id).await;
+    assert_eq!(t.status, TaskStatus::Done, "{:?}", t.reason);
+    assert_eq!(h.attempts(&id).await[1].agent, "gpt");
+}
+
 /// An agent the user pinned that cannot start stops the task: the user asked for it.
 #[tokio::test(flavor = "multi_thread")]
 async fn open_failure_of_a_pinned_agent_needs_attention() {
@@ -1382,6 +1402,40 @@ async fn recovery_resumes_interrupted_turn() {
         "{old:?}"
     );
     h.no_live_sessions().await;
+}
+
+/// A resumed session goes on with the model it ran on, not with the one its agent has
+/// now: the task may have named its own.
+#[tokio::test(flavor = "multi_thread")]
+async fn recovery_keeps_the_model_of_the_attempt() {
+    let mut h = harness().await;
+    let now = Arc::clone(&h.cfg.router);
+    h.cfg.router = Arc::new(Ordered {
+        agents: vec![Agent {
+            name: "opus".into(),
+            runtime: "claude".into(),
+            model: Some("claude-haiku-5-5".into()),
+            pool: "claude-max".into(),
+            effort: None,
+        }],
+        cooldown: None,
+    });
+    let id = h.shutdown_mid_turn().await;
+    h.cfg.router = now;
+    let e = h.engine();
+    e.kill_leftovers().await.unwrap();
+    h.claude.push([Turn::editing("", write_done)]);
+    e.run(&id, &CancellationToken::new()).await.unwrap();
+    let resumed = h
+        .claude
+        .calls()
+        .into_iter()
+        .find(|c| c.kind == CallKind::Resume)
+        .unwrap();
+    assert_eq!(
+        resumed.spec.unwrap().model.as_deref(),
+        Some("claude-haiku-5-5")
+    );
 }
 
 /// #599: a resumed turn that leaves the files unchanged is not taken as the finished

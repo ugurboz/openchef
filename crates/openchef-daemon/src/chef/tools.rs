@@ -164,8 +164,12 @@ impl ChefTools {
     /// The folder a copy must be kept of first: Chef's request changes something there,
     /// which plan mode alone would refuse (D-126).
     fn changes_folder(&self, req: &ApprovalRequest) -> Option<PathBuf> {
-        // A connector or a web page does not change the folder (D-133).
-        if req.tool.starts_with("mcp__") || req.tool.starts_with("Web") {
+        // A connector or a web page does not change the folder (D-133), nor does loading a
+        // skill or a tool.
+        if req.tool.starts_with("mcp__")
+            || req.tool.starts_with("Web")
+            || HARMLESS.contains(&req.tool.as_str())
+        {
             return None;
         }
         let at = self
@@ -458,6 +462,21 @@ mod tests {
 
     async fn decide(t: &ChefTools, r: ApprovalRequest) -> openchef_runtime::Decision {
         t.approve(r, CancellationToken::new()).await.unwrap()
+    }
+
+    /// Loading a skill or a tool changes nothing: it needs no copy of the folder and does
+    /// not push out the copy the last change is taken back from.
+    #[tokio::test]
+    async fn a_harmless_tool_keeps_no_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let (t, _, ws) = tools(dir.path(), "", None, false, ApprovalStatus::Allowed);
+        for tool in super::HARMLESS {
+            let r = req(tool, RequestKind::Tool, None, None);
+            assert_eq!(t.changes_folder(&r), None, "{tool}");
+        }
+        let edit = format!("{ws}/a.txt");
+        let r = req("Edit", RequestKind::FileChange, None, Some(&edit));
+        assert!(t.changes_folder(&r).is_some());
     }
 
     /// D-133: a skill loads without a question; a connector asks the user, also in a folder

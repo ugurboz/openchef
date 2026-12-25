@@ -58,8 +58,9 @@ pub(crate) enum Fix {
     /// The implementer answered (or the turn ended otherwise): its answer and the
     /// findings it rebutted.
     Answered(String, Vec<Dispute>),
-    /// The debate budget is used up: the turn did not run, the findings stay open.
-    Unbudgeted,
+    /// The turn did not run (the debate budget is used up, or an earlier fix turn had to
+    /// be stopped for good): the findings stay open.
+    NotRun,
     /// The implementer's pool ran out: fail over like an implement turn (§7.2).
     Exhausted(Failure),
 }
@@ -167,6 +168,10 @@ impl Run<'_> {
             }
             progress.fixed(fixed);
             self.record(i, round, review_attempt, &found).await?;
+            // One reported again goes on in this round's row.
+            let repeated = open.iter().filter(|f| again.contains(&f.id));
+            self.supersede(index, round, repeated.map(|f| f.id.clone()))
+                .await?;
             let blocking: Vec<Finding> = found
                 .findings
                 .into_iter()
@@ -185,7 +190,7 @@ impl Run<'_> {
                 .await?
             {
                 Fix::Answered(answer, rebutted) => (answer, rebutted),
-                Fix::Unbudgeted => break, // the findings stay open for the report
+                Fix::NotRun => break, // the findings stay open for the report
                 Fix::Exhausted(f) => return self.exhausted(i, a, live.take(), agent, &f).await,
             };
             open = blocking
@@ -239,6 +244,24 @@ impl Run<'_> {
             }
         }
         self.commit(i, a, agent).await
+    }
+
+    /// Closes the last round's rows of findings `round` reports again: they go on in its
+    /// own rows, and an old one left open would hold the merge back for good.
+    pub(crate) async fn supersede(
+        &self,
+        step: u32,
+        round: u32,
+        ids: impl Iterator<Item = String>,
+    ) -> Result<(), Error> {
+        let note = format!("reported again in round {round}");
+        let ids: Vec<_> = ids.map(|id| (id, Some(note.clone()))).collect();
+        if round > 1 && !ids.is_empty() {
+            self.store()
+                .settle_findings(&self.task.id, step, round - 1, ids, "dismissed")
+                .await?;
+        }
+        Ok(())
     }
 
     /// What earlier attempts at step `index` left of its review.
@@ -302,10 +325,10 @@ impl Run<'_> {
     ) -> Result<Fix, Error> {
         let index = self.steps[i].index;
         if !self.spend_debate_turn(index).await? {
-            return Ok(Fix::Unbudgeted);
+            return Ok(Fix::NotRun);
         }
         let Some(l) = live.as_mut() else {
-            return Err(Error::Session("the attempt has no session".into()));
+            return Ok(Fix::NotRun);
         };
         let msg = review::fix_prompt(reviewer, blocking);
         let answer = match self
@@ -314,7 +337,11 @@ impl Run<'_> {
         {
             TurnEnd::Completed(r) => r.final_text,
             TurnEnd::Failed(f) if out_of_quota(&f) => return Ok(Fix::Exhausted(f)),
-            TurnEnd::Failed(_) | TurnEnd::Loop | TurnEnd::Stall(_) | TurnEnd::Steered(_) => {
+            broken @ (TurnEnd::Failed(_)
+            | TurnEnd::Loop
+            | TurnEnd::Stall(_)
+            | TurnEnd::Steered(_)) => {
+                self.close_broken(&broken, live, index, a.id).await;
                 // The fix turn did not finish: whatever is in the worktree must still
                 // pass verification before it is committed.
                 self.notice(
@@ -382,7 +409,7 @@ impl Run<'_> {
                 return Ok(Reverified::Exhausted);
             }
             let Some(l) = live.as_mut() else {
-                return Err(Error::Session("the attempt has no session".into()));
+                return Ok(Reverified::Exhausted); // its fix turn had to be stopped
             };
             let msg = retry_prompt(&self.task, &self.steps[i], self.total(), &outcome);
             match self

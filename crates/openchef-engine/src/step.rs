@@ -458,7 +458,7 @@ impl Run<'_> {
                 Ok(live) => (a, 1, live),
                 Err(e) if e.stopped() || self.shutdown.is_cancelled() => return Err(e),
                 // A routed step tries another agent; one the user pinned stops (#320).
-                Err(e) if self.task.agent_pin.is_none() => {
+                Err(e) if self.task.user_pin().is_none() => {
                     let why = e.to_string();
                     self.store()
                         .end_attempt(a.id, AttemptStatus::Failed, &why)

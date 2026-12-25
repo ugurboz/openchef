@@ -249,6 +249,12 @@ impl Service {
                 "request {id} is not Chef's to decide: the user decides it"
             )));
         }
+        if a.status != ApprovalStatus::Pending {
+            return Err(Error::Settled {
+                id,
+                status: a.status,
+            });
+        }
         if self.inner.state().held.contains_key(&id) {
             // Chef's decision is made; only the user can change it now.
             return Err(Error::Settled {

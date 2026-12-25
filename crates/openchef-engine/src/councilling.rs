@@ -225,11 +225,11 @@ impl Run<'_> {
                     continue;
                 }
             };
-            let again: Vec<&str> = found.findings.iter().map(|f| f.id.as_str()).collect();
+            let again: Vec<String> = found.findings.iter().map(|f| f.id.clone()).collect();
             let fixed: Vec<(String, Option<String>)> = c
                 .open
                 .iter()
-                .filter(|f| !again.contains(&f.id.as_str()))
+                .filter(|f| !again.contains(&f.id))
                 .map(|f| (format!("{}/{}", c.agent.name, f.id), None))
                 .collect();
             if round > 1 && !fixed.is_empty() {
@@ -246,6 +246,9 @@ impl Run<'_> {
                 Some(&c.agent.name),
             );
             self.store().record_findings(rows).await?;
+            let repeated = c.open.iter().filter(|f| again.contains(&f.id));
+            let repeated = repeated.map(|f| format!("{}/{}", c.agent.name, f.id));
+            self.supersede(0, round, repeated).await?;
             c.open = found
                 .findings
                 .into_iter()

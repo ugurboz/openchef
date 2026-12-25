@@ -235,7 +235,7 @@ async fn session_new(peer: &Peer, params: Value, wait: Duration) -> Result<Value
     let none = CancellationToken::new();
     match tokio::time::timeout(wait, peer.call::<Value>("session/new", params, &none)).await {
         Ok(Ok(v)) => Ok(v),
-        Ok(Err(crate::linerpc::Error::Rpc { error, .. })) => Err(Rpc(error.message)),
+        Ok(Err(crate::linerpc::Error::Rpc { error, .. })) => Err(Rpc(error.said())),
         Ok(Err(e)) => Err(Rpc(e.to_string())),
         Err(_) => Err(Rpc(format!("no answer to session/new within {wait:?}"))),
     }

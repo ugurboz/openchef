@@ -77,8 +77,11 @@ impl Inner {
         // That task's merge can conflict as well, and so on.
         let mut left = self.store.combined_by(&t.id).await.ok()?;
         while let Some(by) = left.pop() {
+            // Nor is it in what brought in that task's change.
+            if tip > by.created_at.unix_timestamp() {
+                continue;
+            }
             if let Some(branch) = by.branch.as_deref()
-                && tip <= by.created_at.unix_timestamp()
                 && let Some(into) = merged_into(&by, branch).await
             {
                 return Some((into, Some(by.id)));
@@ -363,7 +366,11 @@ impl Inner {
     pub(super) fn drive(self: &Arc<Self>, id: &TaskId) {
         let token = {
             let mut st = self.state();
-            if st.stopped || st.running.contains_key(id) {
+            if st.stopped {
+                return;
+            }
+            if st.running.contains_key(id) {
+                let _first = st.again.insert(id.clone());
                 return;
             }
             let token = CancellationToken::new();
@@ -373,14 +380,15 @@ impl Inner {
         let (inner, id) = (Arc::clone(self), id.clone());
         drop(self.tracker.spawn(async move {
             let result = inner.engine.run(&id, &token).await;
-            let stopped = {
+            let (stopped, again) = {
                 let mut st = inner.state();
                 drop(st.running.remove(&id));
-                st.stopped
+                (st.stopped, st.again.remove(&id))
             };
             let ok = match result {
                 Ok(()) => true,
                 Err(crate::engine::Error::Shutdown) if stopped => return, // recovery resumes it
+                Err(crate::engine::Error::Shutdown) => false, // its cancelled turn ended
                 Err(e) => {
                     let mut ev = Event::new(&id, inner.now(), EventKind::Notice);
                     ev.message = Some(format!("run failed: {e}"));
@@ -406,11 +414,12 @@ impl Inner {
                     ev.message = Some(format!("automatic approval failed: {e}"));
                     inner.sink.publish(ev);
                 }
-            } else if t.status.is_active() && ok && !stopped {
+            } else if t.status.is_active() && (ok || again) && !stopped {
                 // A retry or approval landed while this run was still cleaning up: its
                 // drive was a no-op, so run again. A pipeline without a plan is retried
-                // to planning, not running (#269). A failed run is not restarted here,
-                // or a persistent error would spin; the next start recovers it.
+                // to planning, not running (#269). A failed run nobody asked for again is
+                // not restarted here, or a persistent error would spin; the next start
+                // recovers it.
                 inner.drive(&id);
             }
         }));
