@@ -740,6 +740,7 @@ fn covers(rule: &str) -> String {
     }
     match rule {
         "Edit" => "file edits".to_owned(),
+        "Edit(./**)" => "file edits in this project".to_owned(),
         other => other.to_owned(),
     }
 }

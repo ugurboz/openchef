@@ -396,9 +396,8 @@ ask = [\"Bash(npm publish:*)\"]
         let t = test_task(&ws, PermissionMode::AcceptEdits);
         let edit = Request {
             tool: "Edit".into(),
-            command: None,
             paths: vec![ws.join("a.rs")],
-            url: None,
+            ..Request::default()
         };
         let implement = pols
             .session(&t, openchef_core::AttemptRole::Implement)
@@ -446,9 +445,8 @@ ask = [\"Bash(npm publish:*)\"]
         let (pols, ws) = test_policies(dir.path(), "");
         let outside = Request {
             tool: "Edit".into(),
-            command: None,
             paths: vec![dir.path().join("elsewhere.txt")],
-            url: None,
+            ..Request::default()
         };
         let mut t = test_task(&ws, PermissionMode::AcceptEdits);
         let decide = |t: &Task| {
@@ -515,9 +513,8 @@ ask = [\"Bash(npm publish:*)\"]
         ] {
             let v = eval.evaluate(&Request {
                 tool: tool.into(),
-                command: None,
                 paths: vec![paths.shadow.join(file)],
-                url: None,
+                ..Request::default()
             });
             assert_eq!(v.decision, Decision::Deny, "{tool} {file}: {v:?}");
         }

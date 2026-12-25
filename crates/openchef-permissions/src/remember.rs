@@ -3,9 +3,9 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::rule::{git_subcommand, is_edit, is_read, program_name};
+use crate::rule::{git_subcommand, is_edit, is_read, program_name, within};
 use crate::shell::split;
-use crate::{Error, Request, Rule};
+use crate::{Error, Evaluator, Request, Rule, pathguard};
 
 /// "Never ask again": every tool a person can be asked about. Deny rules, the user's
 /// ask rules and OpenChef's invariants still decide first.
@@ -18,16 +18,28 @@ const SUBCOMMANDS: &[&str] = &[
     "poetry", "brew", "gh", "dotnet", "swift", "rustup", "deno",
 ];
 
+/// File changes anywhere in the project a rule belongs to, and nowhere else.
+pub const EDITS_HERE: &str = "Edit(./**)";
+
 /// The allow rules that cover `req` and requests like it: `Bash(npm install:*)` for
-/// each command of a line that needs one, `Edit` for file changes, `Read(//dir/**)`
-/// for each folder read, `WebFetch(domain:host)`, or the tool itself. Commands only
-/// known at run time get none; an empty list means there is nothing to remember.
+/// each command of a line that needs one, [`EDITS_HERE`] for file changes in the
+/// project, the file itself for one outside it, `Read(//dir/**)` for each folder read,
+/// `WebFetch(domain:host)`, or the tool itself. Commands only known at run time get
+/// none; an empty list means there is nothing to remember.
 #[must_use]
-pub fn rules_for(req: &Request) -> Vec<String> {
+pub fn rules_for(req: &Request, eval: &Evaluator) -> Vec<String> {
     let found = match req.tool.as_str() {
         "Bash" => bash_rules(req.command.as_deref().unwrap_or("")),
-        t if is_edit(t) => vec!["Edit".to_owned()],
-        t if is_read(t) => req.paths.iter().filter_map(|p| folder_rule(p)).collect(),
+        t if is_edit(t) => req
+            .paths
+            .iter()
+            .filter_map(|p| edit_rule(p, eval))
+            .collect(),
+        t if is_read(t) => req
+            .paths
+            .iter()
+            .filter_map(|p| folder_rule(p, &eval.home))
+            .collect(),
         "WebFetch" => req
             .url
             .as_deref()
@@ -76,12 +88,36 @@ fn bash_rules(command: &str) -> Vec<String> {
         .collect()
 }
 
-/// `Read(//folder/**)` for the folder holding `p` (`//` marks an absolute path), with
-/// `/` separators, the form the matcher compares (`//C:/x/**` on Windows).
-fn folder_rule(p: &Path) -> Option<String> {
-    let folder = p.parent()?.to_str()?.replace('\\', "/");
-    let folder = folder.trim_start_matches('/');
-    (!folder.is_empty()).then(|| format!("Read(//{folder}/**)"))
+/// A yes to one change covers the project's files. Outside the project it covers that
+/// file alone: next to it may lie `~/.zshrc` or `~/.ssh`.
+fn edit_rule(p: &Path, eval: &Evaluator) -> Option<String> {
+    if pathguard::is_within(
+        &eval.workspace,
+        &pathguard::absolute(&p.to_string_lossy(), &eval.workspace, &eval.home),
+    )
+    .unwrap_or(false)
+    {
+        return Some(EDITS_HERE.to_owned());
+    }
+    absolute_rule("Edit", p, "")
+}
+
+/// `Read(//folder/**)` for the folder holding `p`; the file alone when that folder holds
+/// the user's home, whose dotfiles hold secrets.
+fn folder_rule(p: &Path, home: &Path) -> Option<String> {
+    let folder = p.parent()?;
+    if within(home, folder) {
+        return absolute_rule("Read", p, "");
+    }
+    absolute_rule("Read", folder, "/**")
+}
+
+/// `Tool(//path)`: `//` marks an absolute path, with `/` separators, the form the matcher
+/// compares (`//C:/x/**` on Windows).
+fn absolute_rule(tool: &str, p: &Path, below: &str) -> Option<String> {
+    let path = p.to_str()?.replace('\\', "/");
+    let path = path.trim_start_matches('/');
+    (!path.is_empty()).then(|| format!("{tool}(//{path}{below})"))
 }
 
 fn settings_error(path: &Path, problem: String) -> Error {
@@ -146,6 +182,19 @@ fn write_whole(path: &Path, text: &str) -> Result<(), Error> {
 mod tests {
     use super::*;
 
+    fn rules(req: &Request) -> Vec<String> {
+        let root = if cfg!(windows) { "C:" } else { "" };
+        let at = |p: &str| PathBuf::from(format!("{root}{p}"));
+        let eval = Evaluator::new(
+            crate::Policy::default(),
+            &at("/w"),
+            &at("/home/u"),
+            Vec::new(),
+        )
+        .unwrap();
+        rules_for(req, &eval)
+    }
+
     fn bash(c: &str) -> Request {
         Request {
             tool: "Bash".into(),
@@ -157,39 +206,33 @@ mod tests {
     #[test]
     fn rules_name_the_command_and_its_subcommand() {
         assert_eq!(
-            rules_for(&bash("npm install left-pad")),
+            rules(&bash("npm install left-pad")),
             ["Bash(npm install:*)"]
         );
-        assert_eq!(rules_for(&bash("make -j4 deploy")), ["Bash(make:*)"]);
+        assert_eq!(rules(&bash("make -j4 deploy")), ["Bash(make:*)"]);
         assert_eq!(
-            rules_for(&bash("git --no-pager fetch")),
+            rules(&bash("git --no-pager fetch")),
             ["Bash(git --no-pager fetch:*)"],
             "global options stay in the rule; the subcommand is never dropped"
         );
         assert_eq!(
-            rules_for(&bash("git -C sub fetch origin")),
+            rules(&bash("git -C sub fetch origin")),
             ["Bash(git -C sub fetch:*)"]
         );
         assert_eq!(
-            rules_for(&bash("/usr/bin/git fetch origin")),
+            rules(&bash("/usr/bin/git fetch origin")),
             ["Bash(/usr/bin/git fetch:*)"]
         );
-        assert!(
-            rules_for(&bash("git -c alias.x=y x")).is_empty(),
-            "an alias"
-        );
-        assert!(
-            rules_for(&bash("npm -g install x")).is_empty(),
-            "options first"
-        );
+        assert!(rules(&bash("git -c alias.x=y x")).is_empty(), "an alias");
+        assert!(rules(&bash("npm -g install x")).is_empty(), "options first");
         assert_eq!(
-            rules_for(&bash("/bin/zsh -lc \"ls && npm test && curl -s x\"")),
+            rules(&bash("/bin/zsh -lc \"ls && npm test && curl -s x\"")),
             ["Bash(npm test:*)", "Bash(curl:*)"],
             "read-only commands need no rule; wrappers are unwrapped"
         );
-        assert_eq!(rules_for(&bash("npm test; npm test")), ["Bash(npm test:*)"]);
-        assert!(rules_for(&bash("$CMD --x")).is_empty(), "run-time commands");
-        assert!(rules_for(&bash("echo 'oops")).is_empty(), "unparsable");
+        assert_eq!(rules(&bash("npm test; npm test")), ["Bash(npm test:*)"]);
+        assert!(rules(&bash("$CMD --x")).is_empty(), "run-time commands");
+        assert!(rules(&bash("echo 'oops")).is_empty(), "unparsable");
     }
 
     #[test]
@@ -198,7 +241,7 @@ mod tests {
         // use of the interpreter is a run-time command, so no rule allows it wholesale.
         let ps = r#""C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe""#;
         assert_eq!(
-            rules_for(&bash(&format!(
+            rules(&bash(&format!(
                 "{ps} -Command 'npm install x; Get-Content a.txt'"
             ))),
             ["Bash(npm install:*)"]
@@ -208,7 +251,7 @@ mod tests {
             format!("{ps} -EncodedCommand ZQBjAGgAbwA="),
             "cmd.exe /c type a.txt".to_owned(),
         ] {
-            assert!(rules_for(&bash(&c)).is_empty(), "{c}");
+            assert!(rules(&bash(&c)).is_empty(), "{c}");
         }
     }
 
@@ -220,17 +263,20 @@ mod tests {
             url: url.map(Into::into),
             ..Request::default()
         };
-        assert_eq!(rules_for(&tool("Write", &["/w/a.rs"], None)), ["Edit"]);
         assert_eq!(
-            rules_for(&tool("Read", &["/etc/hosts", "/etc/passwd"], None)),
+            rules(&tool("Write", &["/w/src/a.rs"], None)),
+            [super::EDITS_HERE]
+        );
+        assert_eq!(
+            rules(&tool("Read", &["/etc/hosts", "/etc/passwd"], None)),
             ["Read(//etc/**)"]
         );
         assert_eq!(
-            rules_for(&tool("WebFetch", &[], Some("https://u:p@docs.rs:443/a?b"))),
+            rules(&tool("WebFetch", &[], Some("https://u:p@docs.rs:443/a?b"))),
             ["WebFetch(domain:docs.rs)"]
         );
         assert_eq!(
-            rules_for(&tool("mcp__github__create_issue", &[], None)),
+            rules(&tool("mcp__github__create_issue", &[], None)),
             ["mcp__github__create_issue"]
         );
     }
@@ -259,7 +305,7 @@ mod tests {
                 "http://[::1]:9000/y",
             ),
         ] {
-            assert_eq!(rules_for(&web(url)), [rule], "{url}");
+            assert_eq!(rules(&web(url)), [rule], "{url}");
             let r = Rule::parse(rule).unwrap();
             assert!(r.matches_url(again), "{rule} matches {again}");
         }
@@ -275,7 +321,7 @@ mod tests {
             paths: vec![PathBuf::from(r"C:\Users\al\notes\a.txt")],
             ..Request::default()
         };
-        let rules = rules_for(&read);
+        let rules = rules(&read);
         assert_eq!(rules, ["Read(//C:/Users/al/notes/**)"]);
         let r = Rule::parse(&rules[0]).unwrap();
         assert!(r.matches_path(

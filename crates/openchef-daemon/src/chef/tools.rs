@@ -71,8 +71,9 @@ const HARMLESS: &[&str] = &["Skill", "ToolSearch", "LSP", "TaskStop", "ReportFin
 enum Outcome {
     Run,
     Refuse(String),
-    /// The user decides, on this conversation.
-    AskUser(i64),
+    /// The user decides, on this conversation; the rules "don't ask again in this
+    /// project" would add, as a worker's box (D-056).
+    AskUser(i64, Vec<String>),
     /// The user would have decided, but is away: it runs and is recorded there, with why
     /// the rules asked.
     Settled(i64, String),
@@ -212,6 +213,14 @@ impl ChefTools {
         .with_scope(scope(&at.folder));
         let request = permission_request(req);
         let v = eval.evaluate(&request);
+        let ask_user = || {
+            let rules = if req.kind == RequestKind::ModeChange {
+                Vec::new()
+            } else {
+                openchef_permissions::remember::rules_for(&request, &eval)
+            };
+            Ok(Outcome::AskUser(at.conversation, rules))
+        };
         match v.decision {
             Verdict::Allow if v.rule.is_none() && Self::edits_autorun(at, eval.mode(), req) => {
                 if away {
@@ -219,7 +228,7 @@ impl ChefTools {
                         "{NEEDS_USER} (a file that runs commands by itself)"
                     ));
                 }
-                return Ok(Outcome::AskUser(at.conversation));
+                return ask_user();
             }
             Verdict::Allow => return Ok(Outcome::Run),
             Verdict::Deny if v.rule.is_none() && v.reason == PLAN_READ_ONLY => {
@@ -231,7 +240,7 @@ impl ChefTools {
             }
             // #509: reading a task's worktree is checking the work, never the user's call.
             Verdict::Ask if self.reads_worktree(&request) => return Ok(Outcome::Run),
-            Verdict::Ask if !away => return Ok(Outcome::AskUser(at.conversation)),
+            Verdict::Ask if !away => return ask_user(),
             Verdict::Ask => {}
         }
         if let Some(rule) = v.rule {
@@ -260,7 +269,7 @@ impl ChefTools {
     /// Runs what the user would have decided, once it is on record for them (D-136).
     async fn settle(&self, req: &ApprovalRequest, conversation: i64, why: &str) -> Decision {
         let recorded = self.queue.record(
-            ask_request(req, conversation),
+            ask_request(req, conversation, Vec::new()),
             openchef_core::Decision {
                 status: ApprovalStatus::Allowed,
                 answer: Some(format!(
@@ -308,7 +317,7 @@ async fn kept_first(
 }
 
 /// Chef's request as the user sees it: on its conversation, asked by "Chef".
-fn ask_request(req: &ApprovalRequest, conversation: i64) -> AskRequest {
+fn ask_request(req: &ApprovalRequest, conversation: i64, options: Vec<String>) -> AskRequest {
     AskRequest {
         task: None,
         conversation: Some(conversation),
@@ -316,12 +325,7 @@ fn ask_request(req: &ApprovalRequest, conversation: i64) -> AskRequest {
         kind: req.kind.into(),
         tool: Some(req.tool.clone()).filter(|t| !t.is_empty()),
         summary: summary(req),
-        // The rules "don't ask again in this project" would add, as a worker's box (D-056).
-        options: if req.kind == RequestKind::ModeChange {
-            Vec::new()
-        } else {
-            openchef_permissions::remember::rules_for(&permission_request(req))
-        },
+        options,
         // Serializing plain data cannot fail; without the audit copy the user still
         // sees the summary they decide on.
         raw: serde_json::to_string(req).ok(),
@@ -341,7 +345,7 @@ impl Approver for ChefTools {
             let outcome = this.outcome(&req);
             let keep = match outcome {
                 Outcome::Refuse(_) => None,
-                Outcome::Run | Outcome::AskUser(_) | Outcome::Settled(..) => {
+                Outcome::Run | Outcome::AskUser(..) | Outcome::Settled(..) => {
                     this.changes_folder(&req)
                 }
             };
@@ -355,8 +359,8 @@ impl Approver for ChefTools {
                     }
                     Ok(this.settle(&req, conversation, &why).await)
                 }
-                Outcome::AskUser(conversation) => {
-                    let ask = ask_request(&req, conversation);
+                Outcome::AskUser(conversation, rules) => {
+                    let ask = ask_request(&req, conversation, rules);
                     let away = Some(&*this.away);
                     match ask_until_away(&*this.queue, ask, &cancel, away).await {
                         Some(Ok(got)) => Ok(kept_first(&this.copies, keep, decision(&got)).await),

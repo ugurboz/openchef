@@ -1360,3 +1360,102 @@ fn cd_and_git_c_are_followed() {
     let v = d.evaluate(&bash(&format!("cd {ROOT}/etc && cat hosts")));
     assert_eq!(v.decision, Decision::Deny, "{}", v.reason);
 }
+
+/// Audit of 2026-12-25: each of these was allowed without a question.
+#[test]
+fn what_changes_the_next_command_or_its_folder_is_not_lost() {
+    let e = evaluator(policy(PermissionMode::Manual, &[], &[], &[]));
+    for c in [
+        // An assignment on its own changes every command after it.
+        "HOME=h; git status",
+        "PATH=.; cat x",
+        "PATH=. && ls",
+        "for PATH in .; do ls; done",
+        "printf -v PATH .; ls",
+        "((HOME = 1)); git status",
+        "[[ -n $((HOME = 1)) ]]; git status",
+        // The command runs in another folder than the workspace.
+        "env -C /etc cat passwd",
+        "env --chdir=/etc cat passwd",
+        "env -C ~/.openchef cat token",
+        // A file named like a wrapper or a shell is the project's own program.
+        "./env ls",
+        "tools/timeout 5 ls",
+        "./bash -c ls",
+    ] {
+        assert_ne!(e.evaluate(&bash(c)).decision, Decision::Allow, "{c}");
+    }
+    for c in [
+        "CI=1; ls",
+        "/usr/bin/env ls",
+        "/bin/bash -c ls",
+        "timeout 5 ls",
+    ] {
+        assert_eq!(e.evaluate(&bash(c)).decision, Decision::Allow, "{c}");
+    }
+}
+
+/// An allow rule for a command says nothing about the files it reads: deny rules and
+/// OpenChef's own files hold as they do without the rule.
+#[test]
+fn an_allow_rule_does_not_open_denied_files() {
+    for allow in ["Bash(cat:*)", "Bash"] {
+        let e = evaluator(policy(
+            PermissionMode::Manual,
+            &[allow, "Bash(npm test:*)"],
+            &["Read(./secrets/**)"],
+            &["Read(./.env)"],
+        ));
+        for (c, want) in [
+            ("cat .env", Decision::Deny),
+            ("cat ~/.openchef/token", Decision::Deny),
+            ("cat secrets/key", Decision::Ask),
+            ("npm test < secrets/key", Decision::Ask),
+            ("cat README.md", Decision::Allow),
+        ] {
+            assert_eq!(e.evaluate(&bash(c)).decision, want, "{allow}: {c}");
+        }
+    }
+}
+
+/// "Don't ask again" for one file change covers the project, not the user's own files.
+#[test]
+fn a_remembered_edit_stays_in_the_project() {
+    let asked = |scope, path: &str, then: &str| {
+        let plain = evaluator(policy(PermissionMode::Manual, &[], &[], &[])).with_scope(scope);
+        let rules = openchef_permissions::remember::rules_for(&file("Edit", path), &plain);
+        let rules: Vec<&str> = rules.iter().map(String::as_str).collect();
+        evaluator(policy(PermissionMode::Manual, &rules, &[], &[]))
+            .with_scope(scope)
+            .evaluate(&file("Edit", then))
+            .decision
+    };
+    let (ws, home) = (ws(), home());
+    let (here, there) = (format!("{ws}/notes.txt"), format!("{ws}/src/a.rs"));
+    for scope in [Scope::Workspace, Scope::Anywhere] {
+        assert_eq!(asked(scope, &here, &there), Decision::Allow, "{scope:?}");
+    }
+    let outside = format!("{home}/notes.txt");
+    for secret in ["/.zshrc", "/.ssh/authorized_keys"] {
+        let secret = format!("{home}{secret}");
+        assert_eq!(asked(Scope::Anywhere, &here, &secret), Decision::Ask);
+        assert_eq!(asked(Scope::Anywhere, &outside, &secret), Decision::Ask);
+    }
+    assert_eq!(asked(Scope::Anywhere, &outside, &outside), Decision::Allow);
+}
+
+/// Codex names the folder a command runs in: its paths are read from there.
+#[test]
+fn a_command_started_elsewhere_is_judged_there() {
+    let e = evaluator(policy(PermissionMode::Manual, &[], &[], &[]));
+    let run = |command: &str, cwd: String| {
+        e.evaluate(&Request {
+            cwd: Some(PathBuf::from(cwd)),
+            ..bash(command)
+        })
+        .decision
+    };
+    assert_eq!(run("cat a.txt", ws()), Decision::Allow);
+    assert_eq!(run("cat .zshrc", home()), Decision::Ask);
+    assert_eq!(run("cat .openchef/token", home()), Decision::Deny);
+}

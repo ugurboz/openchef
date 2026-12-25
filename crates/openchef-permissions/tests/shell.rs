@@ -90,6 +90,14 @@ const KNOWN: &[(&str, &str)] = &[
         "command -v rm",
         "D-073: `command -v` looks the name up and runs nothing",
     ),
+    (
+        "x=$(rm -rf /)",
+        "D-138: an assignment on its own changes what the commands after it do",
+    ),
+    (
+        "for f in $(ls); do rm $f; done",
+        "D-138: a loop variable can be one the commands of its body read",
+    ),
 ];
 
 #[test]

