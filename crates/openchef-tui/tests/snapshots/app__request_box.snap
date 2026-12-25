@@ -20,5 +20,5 @@ expression: "screen(&app, 100, 20)"
 ╭──────────────────────────────────────────────────────────────────────────────────────────────────╮
 │ › talk to Chef, or / for commands                                                             ↑  │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
- manual ▾   isolated ▾   This Mac ▾   Away ○─
+ manual ▾   steps in turn ▾   This computer ▾   Away ○─
  ◉ Chef — · ⚠ 1 waiting · /approvals                                                      CLIs ›

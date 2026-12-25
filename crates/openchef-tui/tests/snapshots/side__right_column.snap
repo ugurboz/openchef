@@ -12,7 +12,7 @@ expression: "screen(&app, 140, 34)"
                                                                                                         │   ╭─┴─╮   ╭─┴─╮   ╭─┴─╮   ╭─┴─╮
                                                                                                         │   ●   ●   ●   ●   ◉   ○   ○   ○
                                                                                                         │ ◉ delivery › implement › first st…
-                                                                                                        │ 7/15 stages
+                                                                                                        │ 7 of 15 done
                                                                                                         │
                                                                                                         │ Active
                                                                                                         │
@@ -34,5 +34,5 @@ expression: "screen(&app, 140, 34)"
 ╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
 │ › talk to Chef, or / for commands                                                                                                     ↑  │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
- manual ▾   isolated ▾   This Mac ▾   Away ○─
- ◉ Chef — · grid · 2 agents   ↓ view                                                                        CLIs ›  claude 68%   codex 93%
+ manual ▾   steps in turn ▾   This computer ▾   Away ○─
+ ◉ Chef — · 2 agents   ↓ view                                                                               CLIs ›  claude 68%   codex 93%

@@ -12,7 +12,7 @@ expression: "screen(&app, 140, 24)"
 │                                                                                                      ││   ╭─┴─╮   ╭─┴─╮   ╭─┴─╮   ╭─┴─╮
 │                                                                                                      ││   ●   ●   ●   ●   ●   ◉   ○   ○
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────╯│ ◉ delivery › implement › last ste…
-                                                                                                        │ 8/15 stages
+                                                                                                        │ 8 of 15 done
 ╭──────────────────────────────────────────────────╮ ╭─────────────────────────────────────────────────╮│
 │ ◆ codex · gpt-5   aaaaaaaaa1 › step 1/2 › revi…  │ │ ● agy · gemini   aaaaaaaaa1 › plan › plan       ││ Active
 │    Blocker: the migration adds a NOT NULL column.│ │    Three steps: table, screen, check.           ││
@@ -24,5 +24,5 @@ expression: "screen(&app, 140, 24)"
 ╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
 │ › talk to Chef, or / for commands                                                                                                     ↑  │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
- manual ▾   isolated ▾   This Mac ▾   Away ○─
- ◉ Chef — · grid · 3 agents · ⚠ 1 waiting · /approvals                                                                            CLIs ›
+ manual ▾   steps in turn ▾   This computer ▾   Away ○─
+ ◉ Chef — · 3 agents · ⚠ 1 waiting · /approvals                                                                                   CLIs ›

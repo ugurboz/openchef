@@ -431,14 +431,14 @@ fn changes_popup(d: &openchef_api::TaskDiff) -> Popup {
 
 /// How a connect error starts when the TUI could not start the daemon; the rest is
 /// why, shown as the notice instead of the start-again hint (#483).
-pub const NOT_STARTED: &str = "the daemon did not start: ";
+pub const NOT_STARTED: &str = "the OpenChef service did not start: ";
 
 /// The end of a notice about a daemon that is not running: a click on it, like
 /// `/start`, starts the daemon (#606).
 pub const START_IT: &str = "Start it";
 
 /// The notice while the daemon the user asked for starts.
-const STARTING: &str = "starting the daemon…";
+const STARTING: &str = "starting the OpenChef service…";
 
 /// The state of the daemon connection.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -839,7 +839,7 @@ impl App {
         self.notice = Some(match why.strip_prefix(NOT_STARTED) {
             // Why it did not start is what the user can act on (#483).
             Some(cause) => format!("{cause} · fix it, then: {START_IT}"),
-            None => format!("The daemon is not running · {START_IT}"),
+            None => format!("The OpenChef service is not running · {START_IT}"),
         });
         self.link = Link::Down(why);
         self.starting = false;
@@ -864,7 +864,7 @@ impl App {
             return Vec::new();
         }
         if !matches!(self.link, Link::Down(_)) {
-            self.notice = Some("the daemon is running".into());
+            self.notice = Some("the OpenChef service is running".into());
             return Vec::new();
         }
         self.starting = true;
