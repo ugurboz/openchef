@@ -5706,6 +5706,50 @@ fn the_clis_screen_has_a_command_and_a_label() {
     assert!(app.clis_open);
 }
 
+/// #707: gold reads 3.3:1 on a light terminal's own background, so gold text alone on
+/// a line is bold.
+#[test]
+fn gold_text_alone_on_a_line_is_bold() {
+    // Every gold letter of the row that holds `needle` is bold, and there is one.
+    fn bold_on(app: &App, needle: &str) -> bool {
+        let mut t = Terminal::new(TestBackend::new(120, 24)).unwrap();
+        t.draw(|f| openchef_tui::view::view(app, f)).unwrap();
+        let buf = t.backend().buffer();
+        let row = (0..24)
+            .find(|&y| {
+                let line: String = (0..120).map(|x| buf[(x, y)].symbol().to_owned()).collect();
+                line.contains(needle)
+            })
+            .unwrap_or_else(|| panic!("no {needle:?}"));
+        // Letters only: a box's gold edge is no text.
+        let gold: Vec<_> = (0..120)
+            .map(|x| &buf[(x, row)])
+            .filter(|c| {
+                c.fg == ratatui::style::Color::Indexed(136)
+                    && c.symbol().chars().any(char::is_alphanumeric)
+            })
+            .collect();
+        !gold.is_empty()
+            && gold
+                .iter()
+                .all(|c| c.modifier.contains(ratatui::style::Modifier::BOLD))
+    }
+    let mut app = connected();
+    app.cwd = "/r".into(); // task A runs in /r
+    typed(&mut app, "/sandbox");
+    app.update(sandbox_ok());
+    assert!(bold_on(&app, "keep normal mode"));
+    app.update(key(KeyCode::Esc));
+    typed(&mut app, "/sandbox");
+    app.update(Msg::SandboxCheck(Box::new(
+        openchef_api::SandboxCheckWire {
+            supported: false,
+            reason: Some("Landlock is not enabled".into()),
+        },
+    )));
+    assert!(bold_on(&app, "does not work here"));
+}
+
 /// Text on a filled surface brings its own colour: the terminal's own text colour is
 /// black on a light theme, and the surfaces stay dark (#702).
 #[test]

@@ -194,7 +194,9 @@ pub fn lines(
         let why = check.reason.as_deref().unwrap_or("no reason given");
         out.push(Line::styled(
             format!("The sandbox does not work here: {why}"),
-            Style::new().fg(crate::view::WARN),
+            Style::new()
+                .fg(crate::view::WARN)
+                .add_modifier(Modifier::BOLD),
         ));
         out.push(Line::styled("esc close", dim()));
         return out;
@@ -206,7 +208,9 @@ pub fn lines(
                 "{running} running task(s) keep {} mode until they finish.",
                 name(now)
             ),
-            Style::new().fg(crate::view::WARN),
+            Style::new()
+                .fg(crate::view::WARN)
+                .add_modifier(Modifier::BOLD),
         ));
         out.push(Line::raw(""));
     }
