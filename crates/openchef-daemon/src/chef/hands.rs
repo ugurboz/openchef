@@ -481,10 +481,13 @@ impl Hands {
             .as_deref()
             .ok_or("undo_chef_change needs the path of the folder")?;
         let copies = self.copies.as_ref().ok_or("no copies are kept here")?;
-        let recover = copies.take_back(std::path::Path::new(folder)).await?;
+        let back = copies.take_back(std::path::Path::new(folder)).await?;
         Ok(format!(
-            "{folder} is back as it was before your last change there. What it held just \
-             now is kept; to get it back: {recover}"
+            "what your last turn changed in {folder} is back as it was before: {}. Anything \
+             the user changed since stays. What the folder held just now is kept; to get it \
+             back: {}",
+            back.files.join(", "),
+            back.recover
         ))
     }
 

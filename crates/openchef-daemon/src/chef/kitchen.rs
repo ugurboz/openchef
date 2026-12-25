@@ -43,6 +43,15 @@ impl Kitchen for DaemonKitchen {
         self.tools.heard(acting);
     }
 
+    fn turn_begins(&self) {
+        self.tools.copies().begins();
+    }
+
+    fn turn_ended(&self) -> BoxFuture<'static, ()> {
+        let copies = Arc::clone(self.tools.copies());
+        Box::pin(async move { copies.ends().await })
+    }
+
     fn memory(&self, conversations: Vec<i64>) -> BoxFuture<'static, String> {
         let service = self.service.get().cloned();
         Box::pin(async move {

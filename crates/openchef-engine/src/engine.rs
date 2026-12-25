@@ -672,6 +672,7 @@ pub(crate) async fn shadow(
         &shadow_dir(cfg, task),
         &format!("openchef/{task}"),
         cfg.user_home.as_deref(),
+        openchef_gitws::Inside::Refuse,
         cancel,
     )
     .await

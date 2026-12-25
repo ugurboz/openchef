@@ -611,6 +611,7 @@ impl Actor {
         };
         let brief = self.brief(&said, !matches!(session, Session::Open(_)));
         self.busy = true;
+        self.kitchen.turn_begins();
         self.in_flight.clone_from(&said);
         self.telling = std::mem::take(&mut self.untold);
         self.status.state = "thinking".into();
@@ -662,6 +663,7 @@ impl Actor {
                     turn(r.session, &text, &stop, (&*kitchen, &pool), reach).await
                 }
             };
+            kitchen.turn_ended().await;
             // The actor outlives its turns; if it stopped, nobody needs the result.
             let _sent = done.send(out).await;
         }));

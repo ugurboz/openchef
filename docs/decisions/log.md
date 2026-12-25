@@ -3322,3 +3322,59 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
 - **Consequences:** only Chef's judgement tells a missed goal, so a task nobody hears about
   through Chef shows at most `changed no file`. A follow-up task that brings the missing part
   does not clear the note of the first.
+
+## D-138 — What changes the next command, and which files a command names
+*2026-12-25 · maintainer · audit of 2026-12-25*
+
+- **Context:** a command line is judged command by command. Some lines changed what a later
+  command does, or where it runs, without the judgement seeing it, and an allow rule for a
+  command hid the files it names from the user's own deny rules.
+- **Options:** (a) more programs and forms on a list of dangerous ones; (b) treat what
+  OpenChef cannot follow as known only at run time, and check named files whatever rule
+  allows the command.
+- **Challenge:** (b) asks more often. An unknown word that is no file must not make a request
+  the user's while they are away.
+- **Decision:** (b).
+  - An assignment on its own, a loop variable, arithmetic that assigns and `printf -v` make
+    the line ask. `env -C dir` does too, and `dir` is checked as a file.
+  - A file of the project named like a shell or a wrapper (`./env`) is not that program.
+  - Deny rules, the user's ask rules for files and OpenChef's own files hold also under an
+    allow rule for the command.
+  - What stays the user's while they are away is looked for from every folder the line may run
+    in, and for a program without a table each argument counts as a possible path. Such a
+    guess only leaves the request to the user; it never refuses.
+  - The folder an agent CLI says it runs a command in counts like a `cd` at the start.
+  - "Don't ask again" for a file change is stored as `Edit(./**)`, the project, and outside it
+    as that one file. A plain `Edit` in a settings file still allows every file.
+- **Consequences:** rules stored before this keep their reach: a project whose
+  `settings.local.toml` holds a plain `Edit` allows edits everywhere in a folder task until
+  the user changes it.
+
+## D-139 — Undo, merge and clean-up touch only OpenChef's own work
+*2026-12-25 · maintainer · audit of 2026-12-25*
+
+- **Context:** taking Chef's change back put the whole folder back, with what the user did
+  since. Undo of a cancelled folder task took later tasks' files out. A merge wrote over a
+  file of the user that git ignores. Clean-up removed worktrees with uncommitted work after
+  30 days. A restore removed files that `.gitignore` hid until the change.
+- **Options:** (a) keep a copy and print how to get it back, as before; (b) change only what
+  the turn or task changed, and refuse where that cannot be told apart.
+- **Challenge:** (b) refuses more often, and a copy per turn costs a commit in the shadow.
+- **Decision:** (b); the copy and the printed command stay as the second net.
+  - Chef's copy is taken before its first change in a turn and again when the turn ends,
+    whoever started the turn. A take back restores the files that differ between the two. It
+    refuses, naming them, when one of them changed since. A turn that changed nothing leaves
+    the turn before as the one to take back.
+  - A repository inside the folder (a submodule) is left out of Chef's copy instead of
+    stopping Chef. A folder too big for a copy is measured again at the next change.
+  - `openchef undo` refuses while a later task works in the folder or has left work there.
+  - A merge refuses when the task adds a file the project has and git does not track.
+  - `openchef gc` keeps a worktree that holds work no commit has, and says so.
+  - A step that made a git repository inside its worktree waits for the user: git would
+    commit an empty link in place of the files.
+  - No hook of the project runs and no commit is signed in anything OpenChef runs, merges and
+    new worktrees included; `git push` alone runs the user's hooks (Git LFS needs them).
+  - A new repository leaves `build/`, `dist/` and `target/` out only at the top and only
+    beside the manifest of the tool that writes them.
+- **Consequences:** a worktree of a failed task stays until its folder is deleted by hand.
+  What Chef changes inside a submodule cannot be taken back by OpenChef.
