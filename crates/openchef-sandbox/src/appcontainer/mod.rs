@@ -457,8 +457,7 @@ fn long_work_dir() -> Option<PathBuf> {
 /// The helper: open the policy's paths, run the command confined, exit with its code.
 pub(crate) fn run_helper(args: &[OsString]) -> Result<std::convert::Infallible, Error> {
     let (given, cmd) = crate::helper::parse_raw(args)?;
-    // `wrap` sent canonical paths: a link found now appeared since.
-    refuse_links(&given)?;
+    // `wrap` sent canonical paths: a link refused now appeared since.
     let policy = given.canonical()?;
     let [program, rest @ ..] = cmd else {
         return Err(Error::Helper("no command".into()));
@@ -733,7 +732,11 @@ mod tests {
             "control: no link"
         );
         junction(&ws.join("sub"), &ssh);
-        let err = |p: &Policy| refuse_links(p).is_err_and(|e| e.to_string().contains("junction"));
+        // Through `canonical`, which every caller resolves the paths with.
+        let err = |p: &Policy| {
+            p.canonical()
+                .is_err_and(|e| e.to_string().contains("junction"))
+        };
         assert!(
             err(&policy(vec![ws.join("sub")], Vec::new())),
             "a writable link"

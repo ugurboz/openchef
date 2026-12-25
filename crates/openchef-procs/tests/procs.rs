@@ -206,6 +206,18 @@ async fn alive_after_exit() {
     p.close().await.unwrap();
 }
 
+/// Windows gives a dead agent's pid to a system process, which this user cannot open.
+#[cfg(windows)]
+#[test]
+fn a_pid_taken_by_the_system_is_not_the_agent() {
+    let id = Identity {
+        pid: 4,
+        start_token: 1,
+    };
+    assert!(!alive(&id).unwrap());
+    assert!(!kill_if_alive(&id).unwrap());
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn kill_if_alive_sweeps_the_domain() {
     let mut p = start_helper("spawn");
