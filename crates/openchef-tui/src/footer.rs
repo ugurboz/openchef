@@ -161,10 +161,15 @@ pub fn status_line(app: &App) -> Line<'static> {
     let sep = || Span::styled(" · ", dim);
     let agents = app.agents().len();
     let mut spans = Vec::new();
-    let waiting = app.waiting_for_user().count();
-    if waiting > 0 {
+    let waits = match (app.waiting_for_user().count(), app.plans_waiting()) {
+        (0, 0) => None,
+        (0, 1) => Some(" ⚠ 1 plan waiting · /plan".to_owned()),
+        (0, n) => Some(format!(" ⚠ {n} plans waiting · /plan")),
+        (n, _) => Some(format!(" ⚠ {n} waiting · /approvals")),
+    };
+    if let Some(waits) = waits {
         spans.push(Span::styled(
-            format!(" ⚠ {waiting} waiting · /approvals"),
+            waits,
             Style::new()
                 .fg(crate::view::WARN)
                 .add_modifier(Modifier::BOLD),

@@ -89,6 +89,12 @@ impl App {
                 .is_some_and(|t| self.sandboxed(t.as_str()))
     }
 
+    /// How many listed tasks have a plan waiting for approval.
+    pub(crate) fn plans_waiting(&self) -> usize {
+        let waits = |t: &&openchef_api::TaskWire| t.status == "awaiting_approval";
+        self.tasks.iter().filter(waits).count()
+    }
+
     /// `/plan`: the plan box of the opened task, else of the first task whose plan waits.
     pub(crate) fn open_plan(&mut self) -> Vec<Cmd> {
         let opened = self.opened.as_ref().map(|o| o.id.clone());
@@ -118,13 +124,17 @@ impl App {
         vec![Cmd::GetPlan(id)]
     }
 
-    /// `/approvals`: the box of the waiting requests, dismissed ones included.
-    pub(crate) fn open_approvals(&mut self) {
-        if self.approvals.is_empty() {
+    /// `/approvals`: the box of the waiting requests, dismissed ones included; without
+    /// one, the plan that waits.
+    pub(crate) fn open_approvals(&mut self) -> Vec<Cmd> {
+        if !self.approvals.is_empty() {
+            self.show_request(0);
+        } else if self.plans_waiting() > 0 {
+            return self.open_plan();
+        } else {
             self.notice = Some("no request is waiting".to_owned());
-            return;
         }
-        self.show_request(0);
+        Vec::new()
     }
 
     /// Opens the request a card's `Answer ›` is about, not the first one waiting (#590).
@@ -287,8 +297,14 @@ impl App {
         }
         if self.types_through(k) {
             // A letter is the start of a request, never a choice (D-047): the box
-            // steps aside and the letter lands in the input.
-            self.dismiss_modal();
+            // steps aside and the letter lands in the input. A plan opens again once the
+            // input is empty (D-143): nothing runs until it is answered.
+            if matches!(self.modal, Some(Modal::Plan { .. })) {
+                self.modal = None;
+                self.modal_opened = None;
+            } else {
+                self.dismiss_modal();
+            }
             self.focus = crate::app::Focus::Input;
             return self.input_key(k);
         }

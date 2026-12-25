@@ -293,7 +293,7 @@ impl App {
             Command::View => self.open_view(),
             Command::Events => return self.show_happenings(),
             Command::Debate => return self.toggle_debate(),
-            Command::Approvals => self.open_approvals(),
+            Command::Approvals => return self.open_approvals(),
             Command::Plan => return self.open_plan(),
             Command::Help => self.popup = Some(help_popup()),
             Command::Cancel => return self.target("cancel").map(Cmd::Cancel).into_iter().collect(),

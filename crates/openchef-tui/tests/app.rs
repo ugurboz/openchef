@@ -1077,6 +1077,56 @@ fn the_waiting_count_stays_on_a_full_status_line() {
     assert!(status.contains("⚠ 1 waiting · /approvals"), "{shown}");
 }
 
+/// A message typed while a plan's box is open puts the box aside only for that message:
+/// it opens again once the input is empty. In a live run the task waited 21 minutes for a
+/// box nobody saw. After `esc` the box stays away and the status line names it.
+#[test]
+fn a_plan_put_aside_is_not_forgotten() {
+    let mut app = connected();
+    let t0 = time::OffsetDateTime::UNIX_EPOCH + time::Duration::hours(1);
+    let at = |app: &mut App, s: i64| app.now = Some(t0 + time::Duration::seconds(s));
+    at(&mut app, 0);
+    let mut waiting = detail(A);
+    waiting.task.status = "awaiting_approval".into();
+    app.update(Msg::Tasks(vec![waiting.task.clone()]));
+    at(&mut app, 5);
+    app.update(Msg::Tick);
+    assert!(
+        matches!(app.modal, Some(openchef_tui::Modal::Plan { .. })),
+        "opens itself"
+    );
+
+    at(&mut app, 10);
+    for c in "one more wish".chars() {
+        app.update(key(KeyCode::Char(c)));
+    }
+    assert!(app.modal.is_none(), "stepped aside");
+    assert_eq!(app.input.text(), "one more wish");
+    app.update(Msg::Tick);
+    assert!(app.modal.is_none(), "not over a text being written");
+    app.update(key(KeyCode::Enter));
+    at(&mut app, 15);
+    app.update(Msg::Tick);
+    assert!(
+        matches!(app.modal, Some(openchef_tui::Modal::Plan { .. })),
+        "came back"
+    );
+
+    at(&mut app, 20);
+    app.update(key(KeyCode::Esc));
+    at(&mut app, 25);
+    app.update(Msg::Tick);
+    assert!(app.modal.is_none(), "esc keeps it away");
+    let shown = screen(&app, 80, 24);
+    let status = shown.lines().last().unwrap();
+    assert!(status.contains("⚠ 1 plan waiting · /plan"), "{shown}");
+    typed(&mut app, "/approvals");
+    assert!(
+        matches!(app.modal, Some(openchef_tui::Modal::Plan { .. })),
+        "/approvals finds it"
+    );
+}
+
 /// #107 item 1: with one request Chef decides and one for the user, every count the
 /// user sees (footer, task list, the notice when the box steps aside) is 1.
 #[test]
