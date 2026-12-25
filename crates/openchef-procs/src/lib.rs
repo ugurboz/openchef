@@ -73,6 +73,10 @@ pub fn terminate_own(pid: u32) -> Result<Terminate, Error> {
 /// it at startup to remove processes left behind by a crashed instance. Returns whether
 /// anything was killed.
 pub fn kill_if_alive(id: &Identity) -> Result<bool, Error> {
+    // As a group, 0 is the daemon's own and 1 is every process of the user (kill(2)).
+    if id.pid <= 1 {
+        return Ok(false);
+    }
     if !alive(id)? {
         return sys::kill_leaderless_group(id);
     }

@@ -264,6 +264,26 @@ impl Worktree {
         Ok(true)
     }
 
+    /// Puts back what [`Self::capture_patch`] saved in `file`, uncommitted: all of it, or,
+    /// where it does not apply any more, nothing (`false`).
+    ///
+    /// # Errors
+    ///
+    /// When git cannot be run or `file` cannot be read.
+    pub async fn apply_patch(&self, file: &Path) -> Result<bool, Error> {
+        let patch = std::fs::read(file)
+            .map_err(|e| Error::io(format!("read patch {}", file.display()), e))?;
+        match self
+            .git
+            .run(&self.path, Some(&patch), &["apply", "--binary", "-"])
+            .await
+        {
+            Ok(_) => Ok(true),
+            Err(Error::Git { .. }) => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+
     /// Saves the change made by the branch's last commit (`HEAD^..HEAD`, binary
     /// included) to `file`: a team step's commit before the queue sends it back (D-041).
     /// Returns whether there was anything to save; no file is written otherwise.

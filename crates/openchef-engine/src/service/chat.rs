@@ -185,7 +185,8 @@ impl Service {
         text: &str,
         tasks: Vec<String>,
     ) -> Result<MessageRow, Error> {
-        self.chef_asked(conversation, text, tasks, Vec::new()).await
+        self.chef_wrote(conversation, text, tasks, Vec::new(), false)
+            .await
     }
 
     /// [`Service::chef_said`] for OpenChef's own line (Chef waits for quota, a request
@@ -200,9 +201,8 @@ impl Service {
         text: &str,
         tasks: Vec<String>,
     ) -> Result<MessageRow, Error> {
-        let row = self.chef_said(conversation, text, tasks).await?;
-        self.inner.store.mark_line(row.id).await?;
-        Ok(row)
+        self.chef_wrote(conversation, text, tasks, Vec::new(), true)
+            .await
     }
 
     /// [`Service::chef_said`] with short answers the user can pick (#575): at most
@@ -219,10 +219,6 @@ impl Service {
         tasks: Vec<String>,
         answers: Vec<String>,
     ) -> Result<MessageRow, Error> {
-        let text = text.trim();
-        if text.is_empty() {
-            return Err(Error::Invalid("Chef's message is empty".into()));
-        }
         let answers: Vec<String> = answers.iter().map(|a| a.trim().to_owned()).collect();
         if answers.len() > ANSWERS
             || answers
@@ -233,10 +229,25 @@ impl Service {
                 "answers: at most {ANSWERS}, each one line of 1-{ANSWER_LEN} characters"
             )));
         }
-        Ok(self
-            .inner
-            .store
-            .add_message_with(conversation, Role::Chef, text, tasks, answers)
+        self.chef_wrote(conversation, text, tasks, answers, false)
+            .await
+    }
+
+    async fn chef_wrote(
+        &self,
+        conversation: i64,
+        text: &str,
+        tasks: Vec<String>,
+        answers: Vec<String>,
+        line: bool,
+    ) -> Result<MessageRow, Error> {
+        let text = text.trim();
+        if text.is_empty() {
+            return Err(Error::Invalid("Chef's message is empty".into()));
+        }
+        let store = &self.inner.store;
+        Ok(store
+            .add_message_with(conversation, Role::Chef, text, tasks, answers, line)
             .await?)
     }
 

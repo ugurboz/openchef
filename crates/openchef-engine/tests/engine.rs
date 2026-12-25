@@ -1247,6 +1247,35 @@ async fn committed_step_is_adopted() {
     h.no_live_sessions().await;
 }
 
+/// A daemon that stopped between a step becoming verified and its attempt succeeding
+/// finishes the task: no step picks that attempt up again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_verified_steps_left_attempt_is_ended() {
+    let h = harness().await;
+    let id = h.shutdown_mid_turn().await;
+    h.store
+        .transition_step(
+            &id,
+            1,
+            openchef_core::StepStatus::Running,
+            openchef_core::StepStatus::Verified,
+            openchef_store::StepChange {
+                verified_commit: h.task(&id).await.base_commit,
+                count_retry: false,
+            },
+        )
+        .await
+        .unwrap();
+    h.run(&id).await.unwrap();
+    assert_eq!(h.task(&id).await.status, TaskStatus::Done);
+    let a = h.attempts(&id).await;
+    assert!(
+        a.len() == 1 && a[0].status == AttemptStatus::Succeeded,
+        "{a:?}"
+    );
+    h.no_live_sessions().await;
+}
+
 /// The retry budget belongs to the step, not to each attempt.
 #[tokio::test(flavor = "multi_thread")]
 async fn retry_budget_spans_failover() {

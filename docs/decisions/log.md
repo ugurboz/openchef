@@ -3433,3 +3433,31 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
 - **Consequences:** a turn that keeps failing meets the same triggers again, after a pause
   that doubles from 2 seconds to a minute, as messages already did. A long turn still blocks
   the other conversations.
+
+## D-142 — A deferred request belongs to its task until it is settled
+*2026-12-25 · maintainer · audit of 2026-12-25*
+
+- **Context:** the user may approve a deferred request days later. By then the task can be
+  merged, pruned or stopped at another step, and another task can work in its folder. The
+  code treated the task as over: the late work counted as merged and could be removed
+  unmerged, it swallowed another step's edits, and the prune took the worktree it needs.
+- **Options:** (a) let deferred requests expire with the task's end or merge; (b) keep the
+  task able to finish them, and make each later action look at the task's branch.
+- **Challenge:** (a) is simpler, but the queue exists so that nobody has to decide at night;
+  a request that disappears by itself is work lost without a word.
+- **Decision:** (b).
+  - A task is merged when the target holds its commit **and** the task's branch has nothing
+    newer: the same files, or a branch tip older than the merge. When it cannot be told,
+    it is not merged: nothing is removed. A second merge brings only the new part.
+  - A deferred turn of a finished step sets a later step's unfinished edits aside as a patch
+    and puts them back. A patch that no longer fits is kept as a file and said.
+  - A folder task claims its folder again before the turn.
+  - A task with a deferred request is not pruned.
+  - A task that stopped before it had a plan refuses the approval and says to retry it.
+- **Also decided, on restarts and saves:** what an audit found is stored before the audit
+  counts as finished; a verified step's attempt left running is ended at the next start; an
+  escalation turn out of quota hands the step over as any other turn does; an agent the
+  user pinned stays the user's pin when Chef names it again; the writers of `config.toml`
+  wait for each other, and the configuration in force follows a saved `/model`.
+- **Consequences:** a task can show "not merged" again after a deferred turn. A deferred
+  request nobody answers keeps its worktree on disk; `openchef deferred` lists it.

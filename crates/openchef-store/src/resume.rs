@@ -105,7 +105,8 @@ impl Store {
     /// # Errors
     ///
     /// [`Error::NotFound`]; [`Error::Conflict`] on the approval when it is not deferred,
-    /// on the task when it has not stopped or another deferred turn is queued on it.
+    /// on the task when it has not stopped or another deferred turn is queued on it;
+    /// [`Error::Invalid`] on a task without steps.
     pub async fn approve_deferred(&self, id: i64) -> Result<Resume, Error> {
         let at = self.now();
         let now = format_time(at);
@@ -124,6 +125,18 @@ impl Store {
                 return Err(Error::Invalid(format!("approval {id} has no task")));
             };
             let task = read_task(tx, &tid)?;
+            // The turn finishes the request within a step (R7.2). A plan that failed has
+            // none, and its queued turn would stop every retry from planning again.
+            let steps: i64 = tx.query_row(
+                "SELECT COUNT(*) FROM steps WHERE task_id = ?1",
+                [tid.as_str()],
+                |r| r.get(0),
+            )?;
+            if steps == 0 {
+                return Err(Error::Invalid(format!(
+                    "task {tid} stopped before it had a plan; retry it first (openchef retry {tid})"
+                )));
+            }
             if let Some(other) = queued(tx, tid.as_str())? {
                 return Err(Error::Conflict {
                     entity: "task",

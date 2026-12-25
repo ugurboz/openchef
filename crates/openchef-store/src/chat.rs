@@ -293,11 +293,12 @@ impl Store {
         text: &str,
         tasks: Vec<String>,
     ) -> Result<MessageRow, Error> {
-        self.add_message_with(conversation, role, text, tasks, Vec::new())
+        self.add_message_with(conversation, role, text, tasks, Vec::new(), false)
             .await
     }
 
-    /// [`Store::add_message`] with the short answers Chef offers to its question.
+    /// [`Store::add_message`] with the short answers Chef offers to its question. A
+    /// `line` is OpenChef's own in Chef's name: it answers no message of the user's.
     ///
     /// # Errors
     ///
@@ -309,6 +310,7 @@ impl Store {
         text: &str,
         tasks: Vec<String>,
         answers: Vec<String>,
+        line: bool,
     ) -> Result<MessageRow, Error> {
         let tasks_json = serde_json::to_string(&tasks)
             .map_err(|e| Error::Invalid(format!("message tasks: {e}")))?;
@@ -324,15 +326,16 @@ impl Store {
                 return Err(Error::NotFound(format!("conversation {conversation}")));
             }
             let _ = tx.execute(
-                "INSERT INTO messages (conversation_id, role, text, tasks, at, answers) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                "INSERT INTO messages (conversation_id, role, text, tasks, at, answers, line) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                 params![
                     conversation,
                     role.as_str(),
                     text,
                     tasks_json,
                     format_time(now),
-                    answers_json
+                    answers_json,
+                    line
                 ],
             )?;
             Ok(MessageRow {
@@ -406,19 +409,6 @@ impl Store {
                 )
                 .optional()?;
             raw.map(message_of).transpose()
-        })
-        .await
-    }
-
-    /// Marks `message` as OpenChef's own line in Chef's name, not Chef's answer.
-    ///
-    /// # Errors
-    ///
-    /// Store failures.
-    pub async fn mark_line(&self, message: i64) -> Result<(), Error> {
-        self.write(move |tx| {
-            let _ = tx.execute("UPDATE messages SET line = 1 WHERE id = ?1", [message])?;
-            Ok(())
         })
         .await
     }
