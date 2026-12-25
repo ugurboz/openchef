@@ -2429,6 +2429,63 @@ fn a_conflict_task_hears_of_every_file_of_the_branch() {
     assert!(prompt.contains("git diff HEAD...openchef/t1"), "{prompt}");
 }
 
+/// `set_project` judges a folder by where its path leads: inside its own folder Chef
+/// reads and edits without asking.
+#[tokio::test(flavor = "multi_thread")]
+async fn set_project_stays_out_of_settings_and_system_folders() {
+    let d = Desk::open().await;
+    let home = d.dir.path().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let (here, _) = d.s.user_said(&home, None, "go on").await.unwrap();
+    let link = d.dir.path().join("link");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("/usr", &link).unwrap();
+    let settings = std::env::home_dir().unwrap().join(".openchef-no-such");
+    let mut refused = vec![settings.clone(), settings.join("x").join("..")];
+    if cfg!(unix) {
+        refused.push(link.join("openchef-made"));
+        refused.push("/tmp/../usr/openchef-made".into());
+    }
+    for path in refused {
+        let out = d
+            .hands
+            .act(
+                "set_project",
+                serde_json::json!({ "conversation": here.id, "path": path.to_string_lossy(),
+                    "create": true, "reason": "x" }),
+            )
+            .await;
+        assert!(
+            out.refused && out.text.contains("ask the user to start") && !path.exists(),
+            "{}: {out:?}",
+            path.display()
+        );
+    }
+    d.rig.chef.stop().await;
+}
+
+/// The task that resolves a conflict is as confined and as careful as the one it
+/// brings in.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_conflict_task_keeps_the_sandbox_and_the_mode() {
+    use openchef_core::{Backend, PermissionMode};
+    let d = Desk::open().await;
+    let mut t = d.task.clone();
+    let made = |t: &openchef_core::Task, sandbox| {
+        super::hands::conflict_request(t, "x".to_owned(), None, sandbox)
+    };
+    t.backend = Backend::Local;
+    t.permissions = PermissionMode::Manual;
+    assert!(!made(&t, false).sandbox);
+    assert!(made(&t, true).sandbox, "the switch counts too");
+    assert_eq!(made(&t, false).permissions, Some(PermissionMode::Manual));
+    t.backend = Backend::Sandbox;
+    t.permissions = PermissionMode::Plan;
+    assert!(made(&t, false).sandbox);
+    assert_eq!(made(&t, false).permissions, None, "a plan resolves nothing");
+    d.rig.chef.stop().await;
+}
+
 /// R7.O2: `task_status` reads a task back as JSON, steps included.
 #[tokio::test(flavor = "multi_thread")]
 async fn chef_reads_a_task_back() {

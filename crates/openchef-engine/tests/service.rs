@@ -5558,6 +5558,32 @@ async fn conversations_belong_to_the_project() {
     stop(&s).await;
 }
 
+/// A task that works in a whole home folder does not move into the sandbox either: the
+/// sandbox could write everywhere in it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_task_in_a_whole_home_does_not_move_into_the_sandbox() {
+    let e = env().await;
+    let (_guard, dir) = folder();
+    let home = dir.clone();
+    let s = e.service_deps(|d| {
+        d.engine.user_home = Some(home);
+        d.sandbox_check = Some(Arc::new(|| Ok(())));
+    });
+    e.claude.push([Turn {
+        hang: true,
+        ..Turn::default()
+    }]);
+    let whole = RunRequest { dir, ..e.run("x") };
+    let id = s.run(whole).await.unwrap().id;
+    let err = s.sandbox_task(&id, "x").await.unwrap_err().to_string();
+    assert!(err.contains("--sandbox cannot bound"), "{err}");
+    assert_eq!(
+        e.store.task(&id).await.unwrap().backend,
+        openchef_core::Backend::Local
+    );
+    stop(&s).await;
+}
+
 /// D-085: a task on the host moves into the OS sandbox while it runs: the running
 /// attempt resumes its session confined, with its work, and the move is one way.
 #[tokio::test(flavor = "multi_thread")]

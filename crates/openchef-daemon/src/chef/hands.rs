@@ -522,8 +522,10 @@ impl Hands {
         }
         let home = std::env::home_dir();
         let dir = crate::projects::expand(path, home.as_deref());
+        may_work_in(&dir, home.as_deref())?;
         if a.create == Some(true) && !dir.exists() {
-            make_folder(&dir, home.as_deref())?;
+            std::fs::create_dir_all(&dir)
+                .map_err(|e| format!("could not make {}: {e}", dir.display()))?;
         }
         if !dir.is_dir() {
             return Err(format!(
@@ -549,19 +551,51 @@ impl Hands {
     }
 }
 
-/// Makes `dir` for `set_project`, as an agent would with `mkdir -p`: never in the
-/// operating system's folders, which stay the user's (D-049).
-fn make_folder(dir: &std::path::Path, home: Option<&std::path::Path>) -> Result<(), String> {
+/// Refuses a folder `set_project` may not make the place of work, judged by where it
+/// leads: inside its own folder Chef reads and edits without asking, so the operating
+/// system's folders and the user's settings and secrets stay the user's to open (D-049).
+fn may_work_in(dir: &std::path::Path, home: Option<&std::path::Path>) -> Result<(), String> {
+    use openchef_permissions::{pathguard, system};
     if !dir.is_absolute() {
         return Err(format!("{} is not an absolute path", dir.display()));
     }
-    if openchef_permissions::system::is_system(dir, home.unwrap_or(std::path::Path::new("/"))) {
-        return Err(format!(
-            "{} is in the operating system's folders: ask the user to make it",
-            dir.display()
-        ));
+    let real = pathguard::resolve(None, dir).map_err(|e| e.to_string())?;
+    let home = home.map_or_else(
+        || std::path::PathBuf::from("/"),
+        std::path::Path::to_path_buf,
+    );
+    let home = pathguard::resolve(None, &home).unwrap_or(home);
+    let whose = if system::is_system(&real, &home) {
+        "is in the operating system's folders"
+    } else if system::is_sensitive(&real, &home) {
+        "holds the user's settings or secrets"
+    } else {
+        return Ok(());
+    };
+    Err(format!(
+        "{} {whose}: ask the user to start `openchef` there if they want you to work in it",
+        dir.display()
+    ))
+}
+
+/// The task that resolves the conflicts of `t`: as confined and as careful as `t` was.
+pub(super) fn conflict_request(
+    t: &openchef_core::Task,
+    prompt: String,
+    verify: Option<String>,
+    sandbox: bool,
+) -> openchef_engine::service::RunRequest {
+    openchef_engine::service::RunRequest {
+        prompt,
+        dir: t.repo_root.clone(),
+        verify,
+        conversation: t.conversation,
+        base_branch: t.base_branch.clone(),
+        sandbox: sandbox || t.backend == openchef_core::Backend::Sandbox,
+        // A task that may only plan resolves nothing.
+        permissions: Some(t.permissions).filter(|p| *p != openchef_core::PermissionMode::Plan),
+        ..openchef_engine::service::RunRequest::default()
     }
-    std::fs::create_dir_all(dir).map_err(|e| format!("could not make {}: {e}", dir.display()))
 }
 
 /// The longest message Chef may say at once: a plan's explanation fits, a dump does not.
@@ -901,21 +935,16 @@ impl Hands {
                     .verify
                     .clone()
                     .or_else(|| steps.find_map(|st| st.verify.clone()));
+                let prompt = conflict_prompt(
+                    &id,
+                    &openchef_engine::service::title(&merged_task.prompt),
+                    merged_task.branch.as_deref().unwrap_or_default(),
+                    &changed,
+                    &files,
+                );
+                let sandbox = self.sandbox_mode().await;
                 let fix = s
-                    .run(openchef_engine::service::RunRequest {
-                        prompt: conflict_prompt(
-                            &id,
-                            &openchef_engine::service::title(&merged_task.prompt),
-                            merged_task.branch.as_deref().unwrap_or_default(),
-                            &changed,
-                            &files,
-                        ),
-                        dir: merged_task.repo_root.clone(),
-                        verify,
-                        conversation: merged_task.conversation,
-                        base_branch: merged_task.base_branch.clone(),
-                        ..openchef_engine::service::RunRequest::default()
-                    })
+                    .run(conflict_request(&merged_task, prompt, verify, sandbox))
                     .await
                     .map_err(|e| format!("{id} conflicts in {}; {e}", files.join(", ")))?;
                 resolves(s, me, &fix.id, &id).await;
