@@ -35,8 +35,11 @@ impl Policy {
     ///
     /// # Errors
     ///
-    /// [`Error::Policy`] for a relative path.
+    /// [`Error::Policy`] for a relative path; on Windows also for a junction a sandboxed
+    /// process may have made (D-051), which the resolved paths would no longer show.
     pub fn canonical(&self) -> Result<Self, Error> {
+        #[cfg(windows)]
+        crate::appcontainer::refuse_links(self)?;
         let one = |p: &PathBuf| -> Result<PathBuf, Error> {
             if !p.is_absolute() {
                 return Err(Error::Policy(format!(

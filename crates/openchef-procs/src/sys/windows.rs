@@ -223,6 +223,9 @@ pub(crate) fn probe(pid: u32) -> Result<Option<Probe>, Error> {
             token,
             running: !exited,
         })),
+        // A process this user may not even look at is not one this user's daemon
+        // started: the pid belongs to a system process now.
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => Ok(None),
         Err(source) => Err(Error::Inspect { pid, source }),
     }
 }
