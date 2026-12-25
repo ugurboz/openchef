@@ -181,7 +181,11 @@ impl ClaudeSession {
             let path = mcp_dir(NAME, &actor.spec)?.join(format!("mcp-{}.json", actor.session.id));
             actor.mcp_config = Some(McpFile::write(NAME, path, &mcp_config_json(&server))?);
         }
-        actor.spawn(None, false).await?;
+        if let Err(e) = actor.spawn(None, false).await {
+            // Reaped before the caller marks the session closed (#704).
+            drop(actor.shutdown().await);
+            return Err(e);
+        }
         let (tx, rx) = mpsc::channel(crate::SESSION_COMMANDS);
         let session = actor.session.clone();
         drop(tokio::spawn(actor.run(rx)));

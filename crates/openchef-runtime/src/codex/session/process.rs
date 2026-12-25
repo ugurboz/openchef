@@ -96,7 +96,6 @@ pub(super) fn request_handler(
             tx.send(Internal::Request {
                 method,
                 params,
-                cancel,
                 reply,
             })
             .map_err(|_| RpcError::server("OpenChef session is closed"))?;

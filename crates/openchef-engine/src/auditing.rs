@@ -264,11 +264,13 @@ impl Run<'_> {
         self.publish(ev);
         match self.audit_turns(&a, auditor, commands).await? {
             Ok(r) => {
-                self.store()
-                    .end_attempt(a.id, AttemptStatus::Succeeded, "audited")
-                    .await?;
+                // First what was found: a daemon stopped in between must not take the
+                // audit for one that found nothing.
                 self.store()
                     .record_findings(self.audit_finding_rows(Some(a.id), &r.findings))
+                    .await?;
+                self.store()
+                    .end_attempt(a.id, AttemptStatus::Succeeded, "audited")
                     .await?;
                 Ok(Ok(r.findings))
             }
@@ -332,13 +334,14 @@ impl Run<'_> {
         for a in self.store().attempts(&self.task.id).await? {
             if a.role == AttemptRole::Audit && a.status == AttemptStatus::Running {
                 drop(self.settle(&a).await?);
-                self.store()
-                    .end_attempt(
-                        a.id,
-                        AttemptStatus::Interrupted,
-                        "daemon restart during audit",
-                    )
-                    .await?;
+                // Its findings are stored at once, after its answer: it had finished.
+                let found = self.audit_rows().await?;
+                let (status, why) = if found.iter().any(|r| r.attempt_id == Some(a.id)) {
+                    (AttemptStatus::Succeeded, "audited")
+                } else {
+                    (AttemptStatus::Interrupted, "daemon restart during audit")
+                };
+                self.store().end_attempt(a.id, status, why).await?;
             }
         }
         Ok(())

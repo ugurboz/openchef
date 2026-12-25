@@ -247,6 +247,22 @@ async fn replay_resume_and_mcp() {
     assert!(matches!(terminal(&mcp[0]), EventBody::TurnCompleted(r) if r.final_text == "teal"));
 }
 
+/// #704: the context after a turn is its last model call's prompt, as Claude's adapter
+/// reports it, not the turn's three calls summed (which made Chef rotate early).
+#[tokio::test]
+async fn replay_context_is_the_last_calls_prompt() {
+    let mcp = replay_turns(&fixture("mcp.jsonl")).await;
+    let EventBody::TurnCompleted(r) = terminal(&mcp[0]) else {
+        panic!("{:?}", terminal(&mcp[0]));
+    };
+    assert_eq!(r.context_tokens, Some(16_077));
+    assert_eq!(
+        r.usage.input_tokens + r.usage.cache_read_tokens + r.usage.cache_write_tokens,
+        47_949,
+        "the summed usage of three calls"
+    );
+}
+
 /// Every recorded server request decodes into the shape the handler reads.
 #[test]
 fn recorded_server_requests_decode() {

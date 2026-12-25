@@ -178,6 +178,9 @@ pub(crate) struct ResultMessage {
     permission_denials: Vec<Value>,
     #[serde(default, rename = "modelUsage")]
     model_usage: BTreeMap<String, Value>,
+    /// What each model spent since the previous result: the turn's own share.
+    #[serde(default)]
+    model_usage_since_last_result: Option<BTreeMap<String, Value>>,
     #[serde(default)]
     usage: RawUsage,
 }
@@ -185,12 +188,24 @@ pub(crate) struct ResultMessage {
 impl ResultMessage {
     /// Usage from the result only: per-message usage would count twice (§6.2).
     pub(crate) fn usage(&self) -> Usage {
+        // `total_cost_usd` adds up the session so far, also across a resume (#704).
+        // shortcut: a Claude Code without `model_usage_since_last_result` still gets the
+        // session's total; take a difference per session if such a version matters.
+        let cost =
+            self.model_usage_since_last_result
+                .as_ref()
+                .map_or(self.total_cost_usd, |since| {
+                    since
+                        .values()
+                        .filter_map(|m| m.get("costUSD")?.as_f64())
+                        .sum()
+                });
         Usage {
             input_tokens: self.usage.input_tokens,
             output_tokens: self.usage.output_tokens,
             cache_read_tokens: self.usage.cache_read_input_tokens,
             cache_write_tokens: self.usage.cache_creation_input_tokens,
-            cost_usd: (self.total_cost_usd > 0.0).then_some(self.total_cost_usd),
+            cost_usd: (cost > 0.0).then_some(cost),
         }
     }
 

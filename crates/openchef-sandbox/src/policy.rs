@@ -185,7 +185,7 @@ pub struct AgentState {
     pub writable: Vec<PathBuf>,
     /// Read-only inside `writable`: what makes the CLI run a command, or changes its
     /// rules, in every later session, including the unconfined ones (Chef, a task
-    /// without `--sandbox`, the user's own terminal). An agent that could edit these
+    /// outside the sandbox, the user's own terminal). An agent that could edit these
     /// would escape the sandbox the next time the CLI starts outside it.
     pub protected: Vec<PathBuf>,
     /// The session-state directories, created before the session starts: a directory

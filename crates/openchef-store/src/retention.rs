@@ -20,12 +20,16 @@ pub struct Pruned {
     pub usage: u64,
     /// API spend older than the window.
     pub spend: u64,
+    /// Quota readings older than the window.
+    pub observations: u64,
     /// Chef's own moves older than the window.
     pub chef_moves: u64,
 }
 
 impl Store {
-    /// Done, failed and cancelled tasks that last changed before `before`, oldest first.
+    /// Done, failed and cancelled tasks that last changed before `before`, oldest first;
+    /// not those with a deferred request the user has not settled, whose turn still needs
+    /// the task's worktree and session.
     ///
     /// # Errors
     ///
@@ -36,7 +40,8 @@ impl Store {
     ) -> Result<Vec<openchef_core::Task>, Error> {
         let sql = format!(
             "SELECT {TASK_COLUMNS} FROM tasks WHERE status IN {} AND updated_at < ?1 \
-             ORDER BY updated_at, id",
+             AND NOT EXISTS (SELECT 1 FROM approvals a WHERE a.task_id = tasks.id \
+             AND a.status = 'deferred') ORDER BY updated_at, id",
             terminal_sql()
         );
         let before = format_time(before);
@@ -48,8 +53,9 @@ impl Store {
         .await
     }
 
-    /// Removes the turns and Chef's actions of `tasks`, and the chat messages, step
-    /// costs, spend and Chef's moves from before `before`; each pool keeps its newest
+    /// Removes the turns, Chef's actions and the full tool calls behind the requests of
+    /// those `tasks` that are still finished, and the chat messages, step costs, spend,
+    /// quota readings and Chef's moves from before `before`; each pool keeps its newest
     /// `keep_costs` step costs, which admission estimates read. Task, step, attempt and
     /// session rows stay. With `dry_run` it only counts.
     ///
@@ -66,7 +72,22 @@ impl Store {
         let before = format_time(before);
         self.write(move |tx| {
             let mut out = Pruned::default();
+            let finished = format!(
+                "SELECT COUNT(*) FROM tasks WHERE id = ?1 AND status IN {}",
+                terminal_sql()
+            );
             for id in &tasks {
+                // The list is older than this write: a deferred turn may run by now.
+                let n: i64 = tx.query_row(&finished, params![id.as_str()], |r| r.get(0))?;
+                if n == 0 {
+                    continue;
+                }
+                if !dry_run {
+                    let _cleared = tx.execute(
+                        "UPDATE approvals SET request = NULL WHERE task_id = ?1 AND request IS NOT NULL",
+                        params![id.as_str()],
+                    )?;
+                }
                 out.turns += run(
                     tx,
                     dry_run,
@@ -91,6 +112,12 @@ impl Store {
                 params![before, keep_costs],
             )?;
             out.spend = run(tx, dry_run, "spend WHERE at < ?1", params![before])?;
+            out.observations = run(
+                tx,
+                dry_run,
+                "quota_observations WHERE at < ?1",
+                params![before],
+            )?;
             out.chef_moves = run(tx, dry_run, "chef_moves WHERE at < ?1", params![before])?;
             Ok(out)
         })

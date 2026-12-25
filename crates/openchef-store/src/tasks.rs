@@ -631,7 +631,8 @@ impl Store {
         .await
     }
 
-    /// Moves a task to another agent or model of Chef's choice (D-108).
+    /// Moves a task to another agent or model of Chef's choice (D-108). An agent the user
+    /// pinned stays, as the user's: Chef only named it again.
     pub async fn set_chef_pick(
         &self,
         id: &TaskId,
@@ -643,7 +644,10 @@ impl Store {
         self.write(move |tx| {
             exec_one(
                 tx,
-                "UPDATE tasks SET agent_pin = ?1, model_pin = ?2, chef_pick = 1, updated_at = ?3 WHERE id = ?4",
+                "UPDATE tasks SET agent_pin = CASE WHEN chef_pick = 0 THEN COALESCE(agent_pin, ?1) ELSE ?1 END, \
+                 model_pin = CASE WHEN chef_pick = 0 AND agent_pin IS NOT NULL THEN COALESCE(?2, model_pin) ELSE ?2 END, \
+                 chef_pick = CASE WHEN chef_pick = 0 AND agent_pin IS NOT NULL THEN 0 ELSE 1 END, \
+                 updated_at = ?3 WHERE id = ?4",
                 params![
                     agent.as_deref().and_then(non_empty),
                     model.as_deref().and_then(non_empty),
