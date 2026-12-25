@@ -128,6 +128,19 @@ fn doctor_without_config() {
     }
 }
 
+/// #704: on Windows agy's login is in Credential Manager, out of the sandbox's reach;
+/// `doctor` says so where it says the sandbox works.
+#[cfg(windows)]
+#[test]
+fn doctor_says_agy_cannot_work_in_the_sandbox_on_windows() {
+    let env = fake_env(&["agy"], &["agy"]);
+    let (_, out, _) = run_with(&env, &["doctor"]);
+    assert!(
+        out.contains("Sandbox: available") && out.contains("Credential Manager"),
+        "{out}"
+    );
+}
+
 /// D-095: doctor lists the ACP registry's agents installed here, with what starts them.
 #[test]
 fn doctor_lists_installed_acp_agents() {
