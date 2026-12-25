@@ -10,8 +10,10 @@ openchef init
 ```
 
 `init`, `PATH` üzerindeki ajan araçlarını (`claude`, `codex`, `agy`, `opencode`, `cursor-agent` ve ACP konuşan diğerleri) bulur, giriş
-durumlarını kontrol eder, her hesabın hangi planda olduğunu sorar ve her abonelik için bir
-havuz, her havuz için birkaç ajan içeren `~/.openchef/config.toml` dosyasını yazar. OpenChef
+durumlarını kontrol eder; ajanların bir şey yapmadan önce size sorup sormayacağını, her aracın
+aynı anda kaç oturum açabileceğini ve Chef'in kotasından ne kadarının ayrılacağını sorar ve her
+abonelik için bir havuz, her havuz için birkaç ajan içeren `~/.openchef/config.toml` dosyasını
+yazar. Planlarınızı sormaz: onları `--plan` ile verin (Cursor CLI kendi planını söyler). OpenChef
 araçlarınızın girişlerini hiç okumaz; ne kadar hak kaldığını her aracın kendisine sorar
 ([kota](../../concepts/quota/)).
 
