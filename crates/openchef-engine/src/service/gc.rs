@@ -63,7 +63,7 @@ impl Service {
             }
             report.tasks.push(t.id.clone());
             let mut folders = vec![cfg.session_root.join(t.id.as_str())];
-            if t.workspace == Workspace::Folder {
+            if t.workspace != Workspace::Git {
                 let shadow = crate::engine::shadow_dir(cfg, &t.id);
                 let mut control = shadow.clone().into_os_string();
                 control.push(".control");

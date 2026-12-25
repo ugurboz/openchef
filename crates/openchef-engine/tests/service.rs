@@ -103,6 +103,28 @@ async fn env() -> Env {
 }
 
 impl Env {
+    /// Moves the store to a clock that runs the returned number of days ahead.
+    async fn clocked(&mut self) -> (Arc<std::sync::atomic::AtomicI64>, openchef_engine::Clock) {
+        let ahead = Arc::new(std::sync::atomic::AtomicI64::new(0));
+        let clock: openchef_engine::Clock = {
+            let ahead = Arc::clone(&ahead);
+            Arc::new(move || {
+                let days = ahead.load(std::sync::atomic::Ordering::SeqCst);
+                OffsetDateTime::now_utc() + time::Duration::days(days)
+            })
+        };
+        self.store = Store::open_with(
+            &self.dir.path().join("clocked.db"),
+            openchef_store::OpenOptions {
+                migrations: None,
+                clock: Some(Arc::clone(&clock)),
+            },
+        )
+        .await
+        .unwrap();
+        (ahead, clock)
+    }
+
     /// A service over the env's store and fakes (a new one per "daemon").
     fn service_with(
         &self,
@@ -257,6 +279,21 @@ async fn wait_for(mut cond: impl AsyncFnMut() -> bool) {
     while !cond().await {
         assert!(Instant::now() < deadline, "condition not met in time");
         tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+/// Blocks an agent's edit until the file `gate` is there.
+fn opened(gate: &Path) -> impl Fn() -> Result<(), String> + Send + 'static {
+    let gate = gate.to_path_buf();
+    move || {
+        let deadline = Instant::now() + WAIT;
+        while !gate.exists() {
+            if Instant::now() > deadline {
+                return Err("the gate never opened".into());
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        Ok(())
     }
 }
 
@@ -724,24 +761,9 @@ async fn a_change_another_task_brought_in_is_merged() {
 #[tokio::test(flavor = "multi_thread")]
 async fn gc_removes_a_task_another_task_brought_in() {
     use openchef_engine::service::GcOptions;
-    use std::sync::atomic::{AtomicI64, Ordering};
+    use std::sync::atomic::Ordering;
     let mut e = env().await;
-    let ahead = Arc::new(AtomicI64::new(0));
-    let clock: openchef_engine::Clock = {
-        let ahead = Arc::clone(&ahead);
-        Arc::new(move || {
-            OffsetDateTime::now_utc() + time::Duration::days(ahead.load(Ordering::SeqCst))
-        })
-    };
-    e.store = Store::open_with(
-        &e.dir.path().join("clocked.db"),
-        openchef_store::OpenOptions {
-            migrations: None,
-            clock: Some(Arc::clone(&clock)),
-        },
-    )
-    .await
-    .unwrap();
+    let (ahead, clock) = e.clocked().await;
     let s = e.service_deps(|d| d.engine.now = Some(Arc::clone(&clock)));
     let edit = |text: &'static str| {
         Turn::editing(text, move |dir: &Path| {
@@ -776,6 +798,108 @@ async fn gc_removes_a_task_another_task_brought_in() {
         .unwrap();
     assert!(!first_wt.exists(), "{done:?}");
     assert!(!done.kept.iter().any(|(id, _)| *id == first.id), "{done:?}");
+    stop(&s).await;
+}
+
+/// Work a deferred turn added after the task that resolved its conflict had begun is in
+/// no later resolution either: it is not merged, and `gc` keeps it.
+#[tokio::test(flavor = "multi_thread")]
+async fn late_work_is_not_merged_by_the_resolution_of_a_resolution() {
+    use openchef_engine::service::GcOptions;
+    use std::sync::atomic::Ordering;
+    let mut e = env().await;
+    let (ahead, clock) = e.clocked().await;
+    let s = e.service_deps(|d| d.engine.now = Some(Arc::clone(&clock)));
+    let edit = |text: &'static str| {
+        Turn::editing(text, move |dir: &Path| {
+            std::fs::write(dir.join("out.txt"), text).map_err(|e| e.to_string())
+        })
+    };
+    let mine = |text: &str| {
+        std::fs::write(e.repo.join("out.txt"), text).unwrap();
+        git(&e.repo, &["add", "out.txt"]);
+        git(&e.repo, &["commit", "-qm", text]);
+    };
+    e.claude.push([edit("theirs"), edit("both"), edit("all")]);
+    let first = s.run(e.run("first")).await.unwrap();
+    e.wait_status(&first.id, TaskStatus::Done).await;
+    mine("mine");
+    let second = s.run(e.run("second")).await.unwrap();
+    s.combines(&second.id, &first.id).await.unwrap();
+    e.wait_status(&second.id, TaskStatus::Done).await;
+    mine("mine again");
+
+    // A day later the first task's deferred turn commits, the day after that the
+    // resolution of the second begins.
+    let first_wt = e.store.task(&first.id).await.unwrap().worktree.unwrap();
+    std::fs::write(first_wt.join("late.txt"), "late\n").unwrap();
+    git(&first_wt, &["add", "late.txt"]);
+    let day = OffsetDateTime::now_utc().unix_timestamp() + 86_400;
+    let made = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&first_wt)
+        .args(["commit", "-qm", "late"])
+        .env("GIT_COMMITTER_DATE", format!("{day} +0000"))
+        .status()
+        .unwrap();
+    assert!(made.success());
+    ahead.store(2, Ordering::SeqCst);
+    let third = s.run(e.run("third")).await.unwrap();
+    s.combines(&third.id, &second.id).await.unwrap();
+    e.wait_status(&third.id, TaskStatus::Done).await;
+    s.merge(&third.id).await.unwrap();
+
+    let second = s.get(&second.id).await.unwrap().task;
+    assert!(s.merged_into(&second).await.is_some(), "the third has it");
+    let first = s.get(&first.id).await.unwrap().task;
+    assert_eq!(s.merged_into(&first).await, None);
+    ahead.store(40, Ordering::SeqCst);
+    let done = s
+        .gc(GcOptions {
+            days: 30,
+            keep_costs: 20,
+            dry_run: false,
+        })
+        .await
+        .unwrap();
+    assert!(first_wt.join("late.txt").exists(), "{done:?}");
+    stop(&s).await;
+}
+
+/// `gc` removes what a task in a folder too big to track left as well.
+#[tokio::test(flavor = "multi_thread")]
+async fn gc_removes_the_shadow_of_an_untracked_folder() {
+    use openchef_engine::service::GcOptions;
+    use std::sync::atomic::Ordering;
+    let mut e = env().await;
+    let (ahead, clock) = e.clocked().await;
+    let (_guard, dir) = folder();
+    let home = dir.clone();
+    let s = e.service_deps(|d| {
+        d.engine.now = Some(Arc::clone(&clock));
+        d.engine.user_home = Some(home);
+    });
+    e.claude.push([Turn::editing("done", write_file)]);
+    let t = s
+        .run(RunRequest {
+            dir,
+            ..e.run("Add out.txt")
+        })
+        .await
+        .unwrap();
+    assert_eq!(t.workspace, openchef_core::Workspace::Plain);
+    e.wait_status(&t.id, TaskStatus::Done).await;
+    let shadows = || std::fs::read_dir(e.dir.path().join("shadow")).map_or(0, Iterator::count);
+    assert_ne!(shadows(), 0);
+    ahead.store(31, Ordering::SeqCst);
+    s.gc(GcOptions {
+        days: 30,
+        keep_costs: 20,
+        dry_run: false,
+    })
+    .await
+    .unwrap();
+    assert_eq!(shadows(), 0);
     stop(&s).await;
 }
 
@@ -1321,6 +1445,37 @@ async fn what_chef_allowed_is_not_deferred_while_it_is_held() {
     assert_eq!(
         (got.status, got.decided_by),
         (ApprovalStatus::Allowed, Some(DecidedBy::Chef))
+    );
+    stop(&s).await;
+}
+
+/// Chef learns that the user decided first, also where Chef's yes would be held.
+#[tokio::test(flavor = "multi_thread")]
+async fn chef_does_not_hold_what_is_settled() {
+    let e = env().await;
+    let (s, _notes) = noted(&e, Duration::from_secs(60));
+    s.set_overrule_window(Arc::new(|_| Duration::from_secs(60)));
+    let id = running_task(&e, &s).await;
+    let res = ask(
+        &s,
+        chef_request(&id, "cargo bench"),
+        CancellationToken::new(),
+    );
+    let p = pending_one(&s, &id).await;
+    s.decide(p.id, ApprovalStatus::Denied, None).await.unwrap();
+    assert_eq!(asked(res).await.status, ApprovalStatus::Denied);
+    let late = s
+        .decide_as(p.id, ApprovalStatus::Allowed, None, DecidedBy::Chef)
+        .await;
+    assert!(
+        matches!(
+            late,
+            Err(Error::Settled {
+                status: ApprovalStatus::Denied,
+                ..
+            })
+        ),
+        "{late:?}"
     );
     stop(&s).await;
 }
@@ -3094,6 +3249,37 @@ async fn chef_has_a_stopped_task_tried_again() {
     stop(&s).await;
 }
 
+/// A rescue that is refused changes nothing on the task.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_rescue_leaves_the_task_as_it_was() {
+    use openchef_engine::service::Rescue;
+    let e = env().await;
+    let s = e.service_deps(|d| d.engine.router = opus_only());
+    e.claude
+        .push([Turn::failing(FailureKind::Protocol, "boom")]);
+    let t = s.run(e.run("no check")).await.unwrap();
+    let before = e.wait_status(&t.id, TaskStatus::NeedsAttention).await;
+    let refused = s
+        .rescue(
+            &t.id,
+            Rescue {
+                advice: "try again".into(),
+                pick: Some(("opus".into(), None)),
+                verify: Some("true".into()),
+            },
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("did not stop on a check"), "{refused}");
+    let after = e.store.task(&t.id).await.unwrap();
+    assert_eq!(
+        (after.chef_pick, after.agent_pin),
+        (before.chef_pick, before.agent_pin)
+    );
+    stop(&s).await;
+}
+
 /// #627: a check that cannot run here is replaced when Chef has the task tried again, on
 /// the step and on the task, and the finished work passes with the new one.
 #[tokio::test(flavor = "multi_thread")]
@@ -4795,6 +4981,93 @@ async fn undo_never_takes_a_later_tasks_work_with_it() {
     stop(&s).await;
 }
 
+/// Tasks of one folder are undone one after the other, also past a cancelled one that
+/// left nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn undo_goes_back_past_a_cancelled_task() {
+    let e = env().await;
+    let s = e.service();
+    let (_guard, dir) = folder();
+    let run = |prompt: &str| RunRequest {
+        dir: dir.clone(),
+        ..e.run(prompt)
+    };
+    let write = |text: &'static str| {
+        Turn::editing(text, move |d: &Path| {
+            std::fs::write(d.join("notes.txt"), text).map_err(|e| e.to_string())
+        })
+    };
+    let notes = || std::fs::read_to_string(dir.join("notes.txt")).unwrap();
+    e.claude.push([
+        write("one"),
+        write("two"),
+        Turn {
+            hang: true,
+            ..Turn::default()
+        },
+    ]);
+    let one = s.run(run("one")).await.unwrap();
+    e.wait_status(&one.id, TaskStatus::Done).await;
+    let two = s.run(run("two")).await.unwrap();
+    e.wait_status(&two.id, TaskStatus::Done).await;
+    let three = s.run(run("three")).await.unwrap();
+    wait_for(async || e.claude.turns().len() == 3).await;
+    let busy = s.undo(&two.id).await.unwrap_err().to_string();
+    assert!(busy.contains(three.id.as_str()), "{busy}");
+    s.cancel(&three.id).await.unwrap();
+    wait_for(async || !s.get(&three.id).await.unwrap().driving).await;
+
+    s.undo(&two.id).await.unwrap();
+    assert_eq!(notes(), "one");
+    s.undo(&one.id).await.unwrap();
+    assert_eq!(notes(), "mine\n");
+    stop(&s).await;
+}
+
+/// A deferred turn of an older task works in the folder after a newer task ended there:
+/// undoing the newer one neither disturbs that turn nor takes its work.
+#[tokio::test(flavor = "multi_thread")]
+async fn undo_leaves_an_older_tasks_deferred_work() {
+    let e = env().await;
+    let (s, _) = e.deferring();
+    let (_guard, dir) = folder();
+    let (older, deferred) = e.deferred_task_in(&s, dir.clone()).await;
+    e.claude.push([Turn {
+        hang: true,
+        ..Turn::default()
+    }]);
+    let newer = s
+        .run(RunRequest {
+            dir: dir.clone(),
+            ..e.run("other work")
+        })
+        .await
+        .unwrap();
+    wait_for(async || e.claude.turns().len() == 2).await;
+    s.cancel(&newer.id).await.unwrap();
+    wait_for(async || !s.get(&newer.id).await.unwrap().driving).await;
+    // Commit times are whole seconds.
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+
+    let gate = e.dir.path().join("go");
+    let until = opened(&gate);
+    e.claude.push([deferred_turn(Box::new(move |d: &Path| {
+        until()?;
+        write_pushed(d)
+    }))]);
+    s.approve_deferred(deferred.id).await.unwrap();
+    wait_for(async || e.claude.turns().len() == 3).await;
+    let busy = s.undo(&newer.id).await;
+    std::fs::write(&gate, "").unwrap();
+    let busy = busy.unwrap_err().to_string();
+    assert!(busy.contains(older.as_str()), "{busy}");
+    wait_for(async || !s.get(&older).await.unwrap().driving).await;
+    let late = s.undo(&newer.id).await.unwrap_err().to_string();
+    assert!(late.contains(older.as_str()), "{late}");
+    assert!(dir.join("pushed.txt").exists());
+    stop(&s).await;
+}
+
 /// An agent made a repository inside the task's worktree: git would commit an empty link
 /// and the files would be lost at the merge, so the step says so instead.
 #[tokio::test(flavor = "multi_thread")]
@@ -5322,6 +5595,57 @@ async fn deferred_approve_is_refused_twice_and_while_active() {
     stop(&s).await;
 }
 
+/// A second deferred request approved while the first one's cancelled turn still closes
+/// runs once that is over; the task does not stay "running" with nobody on it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deferred_turn_approved_while_another_ends_still_runs() {
+    let e = env().await;
+    let (s, _) = e.deferring();
+    let (id, first) = e.deferred_task(&s).await;
+    let gate = e.dir.path().join("go");
+    let until = opened(&gate);
+    e.claude.push([
+        // Its session closes only once the gate opens.
+        Turn::editing("", move |_: &Path| until()),
+        deferred_turn(Box::new(write_pushed)),
+    ]);
+    s.approve_deferred(first.id).await.unwrap();
+    wait_for(async || e.claude.turns().len() == 2).await;
+    let second = s
+        .record(
+            request(
+                &id,
+                ApprovalKind::Command,
+                Some("Bash"),
+                "curl -X POST https://example.com/release",
+            ),
+            away(ApprovalStatus::Deferred, None),
+        )
+        .await
+        .unwrap();
+    s.cancel(&id).await.unwrap();
+    s.approve_deferred(second.id).await.unwrap();
+    std::fs::write(&gate, "").unwrap();
+    wait_for(async || {
+        e.store.queued_resume(&id).await.unwrap().is_none() && !s.get(&id).await.unwrap().driving
+    })
+    .await;
+    assert_eq!(e.claude.turns().len(), 3);
+    assert!(
+        e.files_in(&format!("openchef/{id}"))
+            .contains(&"pushed.txt".to_owned())
+    );
+    let notices = events_of(&s, &id, EventKind::Notice).await;
+    assert!(
+        !notices.iter().any(|n| n
+            .message
+            .as_deref()
+            .is_some_and(|m| m.contains("run failed"))),
+        "{notices:?}"
+    );
+    stop(&s).await;
+}
+
 /// R7.2: a daemon that committed a deferred turn's work and stopped before the task
 /// went back finishes on the commit it finds: the agent does not run again.
 #[tokio::test(flavor = "multi_thread")]
@@ -5631,24 +5955,9 @@ async fn a_running_task_moves_into_the_sandbox_one_way() {
 #[tokio::test(flavor = "multi_thread")]
 async fn gc_prunes_finished_tasks_and_keeps_unmerged_work() {
     use openchef_engine::service::GcOptions;
-    use std::sync::atomic::{AtomicI64, Ordering};
+    use std::sync::atomic::Ordering;
     let mut e = env().await;
-    let ahead = Arc::new(AtomicI64::new(0));
-    let clock: openchef_engine::Clock = {
-        let ahead = Arc::clone(&ahead);
-        Arc::new(move || {
-            OffsetDateTime::now_utc() + time::Duration::days(ahead.load(Ordering::SeqCst))
-        })
-    };
-    e.store = Store::open_with(
-        &e.dir.path().join("clocked.db"),
-        openchef_store::OpenOptions {
-            migrations: None,
-            clock: Some(Arc::clone(&clock)),
-        },
-    )
-    .await
-    .unwrap();
+    let (ahead, clock) = e.clocked().await;
     let s = e.service_deps(|d| d.engine.now = Some(Arc::clone(&clock)));
     e.claude.push([Turn::editing("done", write_file)]);
     let merged = s.run(e.run("Add out.txt")).await.unwrap();
