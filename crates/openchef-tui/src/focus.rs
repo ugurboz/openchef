@@ -54,7 +54,8 @@ impl App {
                 return Vec::new();
             }
         }
-        if self.popup.is_some() {
+        // A box is drawn over a popup: the keys are the box's (#704).
+        if self.popup.is_some() && self.modal.is_none() {
             self.popup_key(k.code);
             // A letter that closes the box is also typed, so `/quota` after `/chef` runs (#361).
             let typed = matches!(k.code, KeyCode::Char(_))

@@ -1069,7 +1069,7 @@ fn inner_width(area: Rect) -> usize {
     usize::from(area.width).saturating_sub(4).max(1)
 }
 
-/// `lines` broken into pieces of at most `width` characters, after the last space
+/// `lines` broken into pieces of at most `width` columns, after the last space
 /// that fits (a word wider than a row is cut). No character is dropped: a box shows
 /// exactly what the user allows.
 fn wrapped(lines: &[String], width: usize) -> Vec<String> {
@@ -1078,11 +1078,13 @@ fn wrapped(lines: &[String], width: usize) -> Vec<String> {
     for line in lines {
         let chars: Vec<char> = line.chars().collect();
         let mut rest = chars.as_slice();
-        while rest.len() > width {
-            let cut = rest[..width]
+        // By columns, not characters: emoji and CJK take two (#704).
+        while rest.iter().map(|c| crate::chat::cols(*c)).sum::<usize>() > width {
+            let fit = crate::chat::fitting(rest.iter().copied(), width);
+            let cut = rest[..fit]
                 .iter()
                 .rposition(|c| *c == ' ')
-                .map_or(width, |i| i + 1);
+                .map_or(fit, |i| i + 1);
             out.push(rest[..cut].iter().collect());
             rest = &rest[cut..];
         }
@@ -1345,7 +1347,7 @@ fn modal_text(
         ),
         Modal::Sandbox { check, choice } => (
             "/sandbox — normal or sandbox mode".to_owned(),
-            crate::sandbox::lines(app, check.as_ref(), *choice),
+            crate::sandbox::lines(app, check.as_ref(), *choice, inner_width(area)),
         ),
         Modal::Projects { list, at } => (
             "Project".to_owned(),
@@ -1353,7 +1355,14 @@ fn modal_text(
         ),
         Modal::Resume { list, at } => (
             "/resume — conversations of this folder".to_owned(),
-            crate::chat::resume_lines(list, *at, app.now, app.local_offset, &app.cwd),
+            crate::chat::resume_lines(
+                list,
+                *at,
+                app.now,
+                app.local_offset,
+                &app.cwd,
+                inner_width(area),
+            ),
         ),
         Modal::Settings { values, row } => (
             "/settings — saved in config.toml".to_owned(),
@@ -1756,7 +1765,7 @@ fn popup(p: &crate::app::Popup, frame: &mut Frame<'_>, home: Rect, area: Rect) -
     let width = p
         .lines
         .iter()
-        .map(|l| l.chars().count())
+        .map(|l| Span::raw(l.as_str()).width())
         // The title says how to close it: never cut.
         .chain([p.title.chars().count() + " — any key closes ".len()])
         .max()
@@ -2142,6 +2151,9 @@ mod tests {
         assert_eq!(wrapped(std::slice::from_ref(&cmd), 8).concat(), cmd);
         assert_eq!(wrapped(&["x".repeat(12)], 5), ["xxxxx", "xxxxx", "xx"]);
         assert_eq!(wrapped(&[String::new()], 5), [""]);
+        // #704: by columns, so a box never cuts the right part of a wide row.
+        assert_eq!(wrapped(&["日本 語語".to_owned()], 6), ["日本 ", "語語"]);
+        assert_eq!(wrapped(&["🎉".repeat(4)], 5), ["🎉🎉", "🎉🎉"]);
     }
 
     /// #317: a long line wraps between words, and its next rows are indented under it.
