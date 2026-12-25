@@ -389,6 +389,20 @@ fn fake_chef(
                 }));
                 return;
             }
+            if let Some(dir) = said.text.strip_prefix("move to ") {
+                // Chef moves the work to another project (D-089) and answers there.
+                let dir = PathBuf::from(dir);
+                turn.store(true, std::sync::atomic::Ordering::Relaxed);
+                drop(tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    let (to, _) = chat.moved(said.conversation, &dir).await.unwrap();
+                    chat.chef_said(to, &text, Vec::new(), Vec::new(), None)
+                        .await
+                        .unwrap();
+                    turn.store(false, std::sync::atomic::Ordering::Relaxed);
+                }));
+                return;
+            }
             let more = said.text.starts_with("look closely");
             turn.store(more, std::sync::atomic::Ordering::Relaxed);
             chat.chef_said(said.conversation, &text, Vec::new(), Vec::new(), None)
@@ -1036,6 +1050,43 @@ fn a_daemon_without_a_token_is_named_as_older() {
     );
     shutdown.cancel();
     thread.join().unwrap();
+}
+
+/// #704: a daemon of another protocol version says to run `daemon stop`, and `daemon
+/// stop` takes it too: it signals the lock's holder. This one runs in the test's own
+/// process, so stop says that instead of the same error again.
+#[cfg(unix)]
+#[test]
+fn stop_takes_a_daemon_of_another_version() {
+    use std::io::{BufRead as _, BufReader, Write as _};
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("h");
+    let deps = deps_for(&home);
+    let paths = Paths::in_home(&home).unwrap();
+    paths.ensure_dirs().unwrap();
+    let _lock = openchef_daemon::Lock::acquire(&paths.lock).unwrap();
+    std::fs::write(&paths.token, "t").unwrap();
+    let listener = std::os::unix::net::UnixListener::bind(&paths.socket).unwrap();
+    std::thread::spawn(move || {
+        for mut conn in listener.incoming().flatten() {
+            let mut line = String::new();
+            if BufReader::new(&conn).read_line(&mut line).is_err() {
+                continue;
+            }
+            let id = serde_json::from_str::<serde_json::Value>(&line)
+                .ok()
+                .and_then(|v| v.get("id").cloned());
+            let reply = json!({"jsonrpc": "2.0", "id": id, "error": {
+                "code": openchef_api::CODE_VERSION_MISMATCH,
+                "message": "daemon speaks openchef.v0, client openchef.v1"}});
+            drop(writeln!(conn, "{reply}"));
+        }
+    });
+    let (code, _, err) = cli_with(&deps, &["daemon", "stop"]);
+    assert!(
+        code != exit::OK && err.contains("versions differ") && err.contains("not signalled"),
+        "stop: {err}"
+    );
 }
 
 /// #194: a token this client cannot read (as for an agent in the sandbox) is refused,
@@ -2324,4 +2375,14 @@ fn chat_prints_chefs_answer() {
     let (_, out, _) = e.cli(&["chat", "--json", "look closely"]);
     let m: serde_json::Value = serde_json::from_str(&out).unwrap();
     assert_eq!(m["text"], "it holds");
+    // #704: Chef moves the work to another project: the answer comes from there.
+    let other = e.dir.path().join("other");
+    std::fs::create_dir(&other).unwrap();
+    let said = format!("move to {}", other.display());
+    let (code, out, err) = e.cli(&["chat", &said]);
+    assert_eq!(
+        (code, out.as_str()),
+        (exit::OK, format!("chef heard: {said}\n").as_str()),
+        "{err}"
+    );
 }
