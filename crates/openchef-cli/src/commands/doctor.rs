@@ -114,7 +114,7 @@ pub(crate) fn acp_agents(deps: &Deps) -> Vec<AcpAgent> {
     checked
 }
 
-/// Whether `--sandbox` can run here (§21.3); optional, so it never makes the report
+/// Whether the sandbox works here (§21.3); optional, so it never makes the report
 /// unhealthy.
 #[derive(Debug, Serialize)]
 pub(crate) struct SandboxReport {
@@ -123,6 +123,9 @@ pub(crate) struct SandboxReport {
     /// Why Codex cannot start inside the sandbox yet, and what to do (#290).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) codex: Option<String>,
+    /// Why agy, found here, takes no sandboxed task (Windows, #704).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) agy: Option<String>,
 }
 
 fn sandbox(deps: &Deps) -> SandboxReport {
@@ -137,11 +140,13 @@ fn sandbox(deps: &Deps) -> SandboxReport {
             available: true,
             detail,
             codex: None,
+            agy: None,
         },
         Err(detail) => SandboxReport {
             available: false,
             detail,
             codex: None,
+            agy: None,
         },
     }
 }
@@ -207,6 +212,15 @@ pub(crate) fn report(deps: &Deps, paths: &Paths) -> Report {
         // The daemon confines Codex's state home under the user's home, not CODEX_HOME.
         sandbox.codex =
             std::env::home_dir().and_then(|h| codex_without_databases(&h.join(".codex")));
+    }
+    if sandbox.available
+        && runtimes
+            .iter()
+            .any(|r| r.runtime == Runtime::Agy && r.found)
+    {
+        sandbox.agy = openchef_sandbox::runtime_support(openchef_sandbox::AgentCli::Agy)
+            .err()
+            .map(|e| e.to_string());
     }
     Report {
         paths: paths.clone(),
@@ -411,13 +425,13 @@ fn render(out: &mut dyn Write, r: &Report) -> anyhow::Result<()> {
     }
     if r.sandbox.available {
         writeln!(out, "\nSandbox: available ({})", r.sandbox.detail)?;
-        if let Some(codex) = &r.sandbox.codex {
-            writeln!(out, "  - {codex}")?;
+        for note in [&r.sandbox.codex, &r.sandbox.agy].into_iter().flatten() {
+            writeln!(out, "  - {note}")?;
         }
     } else {
         writeln!(
             out,
-            "\nSandbox: unavailable ({}); `--sandbox` tasks are refused",
+            "\nSandbox: unavailable ({}); tasks in sandbox mode are refused",
             r.sandbox.detail
         )?;
     }
@@ -513,6 +527,7 @@ mod tests {
                 available: true,
                 detail: "test".to_owned(),
                 codex: None,
+                agy: None,
             },
             keep_awake: AwakeCheck {
                 available: true,
@@ -713,11 +728,15 @@ Keep-awake: unavailable (systemd-inhibit --what=idle:sleep)"
         );
         let mut r = report_in(home.path());
         r.sandbox.codex = Some(hint.clone());
+        // #704: agy's note on Windows goes under it.
+        r.sandbox.agy = Some("agy takes no sandboxed task here".to_owned());
         let mut out = Vec::new();
         render(&mut out, &r).unwrap();
         let out = String::from_utf8(out).unwrap();
         assert!(
-            out.contains(&format!("Sandbox: available (test)\n  - {hint}\n")),
+            out.contains(&format!(
+                "Sandbox: available (test)\n  - {hint}\n  - agy takes no sandboxed task here\n"
+            )),
             "{out}"
         );
         std::fs::write(state.join("state_5.sqlite"), "").unwrap();

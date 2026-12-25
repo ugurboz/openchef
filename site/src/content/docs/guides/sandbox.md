@@ -34,7 +34,7 @@ OpenCode, Cursor and the other ACP agents always run in the sandbox, whatever th
 |---|---|
 | macOS | A Seatbelt profile generated per session. |
 | Linux | Landlock and a seccomp deny list, applied by OpenChef to itself before it runs the command. |
-| Windows | An AppContainer per session (still being finished for Codex). |
+| Windows | An AppContainer per session (still being finished for Codex). agy cannot work in it: its login is in Windows Credential Manager, which the sandbox cannot reach, so its sandboxed tasks fail. `openchef doctor` says so. |
 
 The sandbox **fails closed**: if the policy cannot be enforced (for example on a Linux
 kernel without Landlock), the task is refused or the runtime that cannot run confined is
