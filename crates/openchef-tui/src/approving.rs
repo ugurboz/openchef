@@ -209,7 +209,11 @@ impl App {
     pub(crate) fn dismiss_modal(&mut self) {
         match self.modal.take() {
             Some(Modal::Approvals { .. }) => {
-                self.dismissed.extend(self.approvals.iter().map(|a| a.id));
+                // Not what Chef still decides: the user has not seen it, and it opens
+                // once Chef hands it over or holds it for them.
+                let seen = self.approvals.iter().filter(|a| self.opens_itself(a));
+                let seen: Vec<i64> = seen.map(|a| a.id).collect();
+                self.dismissed.extend(seen);
                 self.notice = Some(format!(
                     "{} waiting · /approvals to open",
                     self.waiting_for_user().count()

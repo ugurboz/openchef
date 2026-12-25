@@ -3223,7 +3223,7 @@ fn cd_asks_for_the_folder_kind() {
     app.cwd = here.path().to_string_lossy().into_owned();
     app.cwd_kind = Some("git repository".into());
     let cmds = typed(&mut app, &format!("/cd {}", there.path().display()));
-    let [Cmd::FolderKind(dir)] = cmds.as_slice() else {
+    let [Cmd::FolderKind(dir), Cmd::WatchApprovals(_)] = cmds.as_slice() else {
         panic!("{cmds:?}");
     };
     assert_eq!(*dir, app.cwd);
@@ -5838,4 +5838,153 @@ fn text_on_a_surface_has_its_own_colour() {
             }
         }
     }
+}
+
+/// "Stop this task" on an agent, and `/cancel` on the board, stop that agent's task, not
+/// one opened earlier that no pane shows any more.
+#[test]
+fn the_board_stops_the_agent_it_shows() {
+    let mut app = with_agents();
+    let _ = screen(&app, 120, 24);
+    let (column, row) = spot(&app, "Work");
+    app.update(Msg::Click(column + 1, row));
+    app.update(key(KeyCode::Down));
+    app.update(key(KeyCode::Enter));
+    assert_eq!(app.opened.as_ref().map(|o| o.id.as_str()), Some(B));
+    let (column, row) = spot(&app, "Agents");
+    app.update(Msg::Click(column + 1, row));
+    app.update(key(KeyCode::Enter));
+    assert!(app.board && app.zoom);
+    let (column, row) = spot(&app, "Stop this task");
+    app.update(Msg::Click(column + 1, row));
+    let (column, row) = spot(&app, " Stop    Keep");
+    assert_eq!(
+        app.update(Msg::Click(column + 2, row)),
+        [Cmd::Cancel(A.into())]
+    );
+}
+
+/// A message is answered though the TUI never saw Chef think: it was away for the answer,
+/// or its last look at Chef is from the turn before. The wait ends with the next look.
+#[test]
+fn an_answer_ends_the_wait_without_a_seen_turn() {
+    let chef = |state: &str| {
+        Msg::Chef(Box::new(openchef_api::ChefWire {
+            state: state.into(),
+            agent: Some("opus".into()),
+            ..openchef_api::ChefWire::default()
+        }))
+    };
+    let ask = |app: &mut App| {
+        typed(app, "add a dark mode");
+        app.update(Msg::ChatSent(Box::new(openchef_api::ChatSent {
+            conversation: conversation(4, "add a dark mode"),
+            message: said(10, 4, "user", "add a dark mode"),
+        })));
+        assert!(app.chat.waiting.is_some());
+    };
+    let mut app = connected();
+    ask(&mut app);
+    app.update(chef("idle"));
+    assert!(app.chat.waiting.is_some(), "Chef has not begun yet");
+    app.update(Msg::Disconnected("gone".into()));
+    app.update(Msg::Connected);
+    app.update(Msg::Chat(Box::new(openchef_api::ChatWire {
+        conversation: conversation(4, "add a dark mode"),
+        messages: vec![
+            said(10, 4, "user", "add a dark mode"),
+            said(11, 4, "chef", "Done."),
+        ],
+    })));
+    app.update(chef("idle"));
+    assert!(app.chat.waiting.is_none(), "answered while away");
+
+    let mut app = connected();
+    app.update(chef("thinking"));
+    ask(&mut app);
+    app.update(Msg::ChatMessage(Box::new(said(11, 4, "chef", "Done."))));
+    app.update(chef("idle"));
+    assert!(app.chat.waiting.is_none(), "answered between two looks");
+}
+
+/// D-068: the hold on what Chef allows follows the folder the TUI shows, also after the
+/// user or Chef moved to another project.
+#[test]
+fn moving_to_a_project_watches_its_requests() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = connected();
+    app.cwd = "/work/repo".into();
+    let cmds = typed(&mut app, &format!("/cd {}", dir.path().display()));
+    assert!(
+        cmds.contains(&Cmd::WatchApprovals(app.cwd.clone())),
+        "{cmds:?}"
+    );
+}
+
+/// Putting one box aside says nothing about a request Chef still decides: once Chef
+/// hands that one over, it opens.
+#[test]
+fn a_dismissed_box_does_not_hide_what_chef_hands_over_later() {
+    let mut app = connected();
+    let t0 = time::OffsetDateTime::UNIX_EPOCH + time::Duration::hours(1);
+    app.now = Some(t0);
+    let users = request(7, "command", "cargo test", &[]);
+    let mut chefs = request(8, "command", "cargo publish", &[]);
+    chefs.chef = true;
+    app.update(Msg::Approvals(vec![users.clone(), chefs.clone()]));
+    assert!(app.modal.is_some());
+    app.update(ctrl('c'));
+    assert!(app.modal.is_none(), "put aside");
+    app.now = Some(t0 + time::Duration::seconds(30));
+    app.update(Msg::Tick);
+    assert!(app.modal.is_none(), "it stays aside");
+    chefs.chef = false;
+    app.update(Msg::Approvals(vec![users, chefs]));
+    app.update(Msg::Tick);
+    assert!(app.modal.is_some(), "the other one is new to the user");
+    assert!(screen(&app, 120, 30).contains("cargo publish"));
+}
+
+/// Esc answers the box in front, not the CLIs screen behind it.
+#[test]
+fn esc_answers_the_box_over_the_clis_screen() {
+    let mut app = connected();
+    let t0 = time::OffsetDateTime::UNIX_EPOCH + time::Duration::hours(1);
+    app.now = Some(t0);
+    app.clis_open = true;
+    app.update(Msg::Approvals(vec![request(
+        7,
+        "command",
+        "cargo test",
+        &[],
+    )]));
+    assert!(app.modal.is_some());
+    app.now = Some(t0 + time::Duration::seconds(5));
+    assert_eq!(
+        app.update(key(KeyCode::Esc)),
+        [decide(7, openchef_api::Verdict::Deny, None)]
+    );
+    assert!(app.clis_open, "the screen behind it stays");
+}
+
+/// Answers in a script with wide characters: a click sends the answer it is on.
+#[test]
+fn a_click_on_a_wide_answer_sends_that_one() {
+    let answers = ["はい、進める", "いいえ、やめる"];
+    let clicked = |right: u16| {
+        let mut app = connected();
+        app.chat.id = Some(4);
+        let mut ask = said(11, 4, "chef", "Shall I start?");
+        ask.answers = answers.map(String::from).to_vec();
+        app.chat.messages = vec![said(10, 4, "user", "add it"), ask];
+        let (column, row) = spot(&app, "は");
+        let cmds = app.update(Msg::Click(column + right, row));
+        let [Cmd::ChatSend { text, .. }] = cmds.as_slice() else {
+            panic!("{right}: {cmds:?}");
+        };
+        text.clone()
+    };
+    // 12 and 14 columns, one of padding on each side, two between them.
+    assert_eq!([clicked(0), clicked(11)], [answers[0], answers[0]]);
+    assert_eq!([clicked(16), clicked(29)], [answers[1], answers[1]]);
 }
