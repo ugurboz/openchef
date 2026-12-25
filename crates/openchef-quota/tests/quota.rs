@@ -94,6 +94,47 @@ fn merge_within_and_across_windows() {
     assert!(s.windows.is_empty(), "expired window kept: {s:?}");
 }
 
+/// #704: a reading without a reset time, older than the start of a window that names
+/// its reset, belongs to an earlier window: it does not stay red into the new one.
+#[test]
+fn a_reading_without_a_reset_does_not_last_into_a_new_window() {
+    let five_hours = 5 * HOUR;
+    let named = |utilization, resets_at| Window {
+        duration: Some(five_hours),
+        ..window("five_hour", utilization, Some(resets_at))
+    };
+    let mut tr = Tracker::new();
+    tr.observe(&obs(
+        T0,
+        Source::Stream,
+        vec![window("five_hour", 0.85, None)],
+    ));
+    // Its window began an hour before the reading: it may be the same one.
+    tr.observe(&obs(
+        T0 + MINUTE,
+        Source::Probe,
+        vec![named(0.05, T0 + 4 * HOUR)],
+    ));
+    let s = tr.state("claude-max", T0 + MINUTE).unwrap();
+    assert_eq!(s.windows[0].utilization, 0.85, "same window: {s:?}");
+
+    let mut tr = Tracker::new();
+    tr.observe(&obs(
+        T0,
+        Source::Stream,
+        vec![window("five_hour", 0.85, None)],
+    ));
+    // This window began after the reading.
+    let later = T0 + 6 * HOUR;
+    tr.observe(&obs(
+        later,
+        Source::Probe,
+        vec![named(0.05, later + 4 * HOUR)],
+    ));
+    let s = tr.state("claude-max", later).unwrap();
+    assert_eq!(s.windows[0].utilization, 0.05, "new window: {s:?}");
+}
+
 #[test]
 fn from_signal_canonicalizes_and_clamps() {
     let signal = QuotaSignal {
@@ -289,6 +330,21 @@ fn a_claude_reset_is_the_next_such_time() {
     assert_eq!(
         reset("Jan 1, 9:30am (UTC)", new_year),
         Some(datetime!(2027-01-01 9:30 UTC))
+    );
+    // #704: just after new year a reset that just passed is last year's, not next
+    // year's; one passed longer ago is too, as within a year.
+    let after = datetime!(2027-01-01 0:05 UTC);
+    assert_eq!(
+        reset("Dec 31 at 11:58pm (UTC)", after),
+        Some(datetime!(2026-12-31 23:58 UTC))
+    );
+    assert_eq!(
+        reset("Dec 31 at 9pm (UTC)", after),
+        Some(datetime!(2026-12-31 21:00 UTC))
+    );
+    assert_eq!(
+        reset("Jun 10 at 1am (UTC)", datetime!(2026-06-10 5:00 UTC)),
+        Some(datetime!(2026-06-10 1:00 UTC))
     );
     for unread in [
         "Dec 31 at 9pm (Europe/Istanbul)",
