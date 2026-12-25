@@ -21,4 +21,4 @@ expression: "screen(&app, 100, 20)"
 │ › talk to Chef, or / for commands                                                             ↑  │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
  manual ▾   steps in turn ▾   This computer ▾   Away ○─
- ◉ Chef — · ⚠ 1 waiting · /approvals                                                      CLIs ›
+ ⚠ 1 waiting · /approvals · ◉ Chef —                                                      CLIs ›

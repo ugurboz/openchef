@@ -1057,6 +1057,26 @@ fn chef_requests_do_not_open_a_box() {
     assert!(app.modal.is_some(), "handed to the user");
 }
 
+/// While text stands in the input no box opens (D-047), so the count is all that says
+/// Chef waits: what Chef's own state adds to the line does not push it off the screen.
+#[test]
+fn the_waiting_count_stays_on_a_full_status_line() {
+    let mut app = connected();
+    app.update(Msg::Chef(Box::new(openchef_api::ChefWire {
+        state: "thinking".into(),
+        model: Some("claude-sonnet".into()),
+        effort: Some("medium".into()),
+        economy: Some("cheaper model".into()),
+        ..openchef_api::ChefWire::default()
+    })));
+    app.update(key(KeyCode::Char('x')));
+    let request = request(8, "command", "npm ci", &[]);
+    app.update(Msg::Approvals(vec![request]));
+    let shown = screen(&app, 80, 24);
+    let status = shown.lines().last().unwrap();
+    assert!(status.contains("⚠ 1 waiting · /approvals"), "{shown}");
+}
+
 /// #107 item 1: with one request Chef decides and one for the user, every count the
 /// user sees (footer, task list, the notice when the box steps aside) is 1.
 #[test]
