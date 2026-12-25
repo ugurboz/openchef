@@ -222,8 +222,15 @@ fn first_run_yes_reads_the_init_answers() {
     t.wait_for("plan) [");
     t.send("\r");
     t.wait_for("Chef's reserve in %");
-    t.send("\r");
+    // #704: a reserve above the default spare mark (40 %) still writes a valid file.
+    t.send("45\r");
     wait_for_file(&home.path().join("config.toml"), "probes = true");
+    // #704: the TUI of this first session knows the agents `init` just wrote.
+    t.wait_for("talk to Chef");
+    t.send("\x13");
+    t.wait_for("Quick settings");
+    t.send("\x1b[B\x1b[B\x1b[B\x1b[C");
+    t.wait_for("‹ gemini ›");
 }
 
 /// Waits until the file at `path` holds `needle`.

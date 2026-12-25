@@ -84,7 +84,7 @@ anthropic = false             # turn probes off for one provider
 [chef]
 reserve = 0.20          # the share of Chef's own pool kept for Chef
 merge = "auto"          # auto: Chef merges verified work; ask: it waits for you
-auto_start = false      # start a plan as soon as it is approved
+auto_start = false      # true: Chef approves its plans itself and starts them
 overrule_window = 2     # seconds you have to stop a request Chef allowed (0 = off)
 ```
 

@@ -14,7 +14,8 @@ y con sesión iniciada tal como los usas normalmente:
 - Cursor CLI (`cursor-agent`)
 - otros agentes que hablan ACP, como Qwen Code, que encuentra `openchef init`
 
-Con uno de ellos basta para empezar; OpenChef se vuelve más útil con dos o más proveedores,
+Con uno de ellos basta para empezar, salvo Cursor CLI por sí solo: decide sus propios
+permisos, así que OpenChef lo ejecuta solo en el sandbox y nunca como Chef. OpenChef se vuelve más útil con dos o más proveedores,
 porque las revisiones y el relevo por agotamiento pasan a un proveedor *distinto*.
 
 ## Homebrew (macOS y Linux)
