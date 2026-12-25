@@ -149,7 +149,8 @@ pub fn runtime_support(cli: AgentCli) -> Result<(), Error> {
     match cli {
         AgentCli::Agy if cfg!(windows) => Err(Error::Unavailable(
             "agy keeps its login in Windows Credential Manager, which a sandboxed process \
-             cannot reach; run agy tasks without --sandbox"
+             cannot reach, so agy cannot work in the sandbox here: its tasks in sandbox mode \
+             or while you are away fail"
                 .into(),
         )),
         AgentCli::Agy

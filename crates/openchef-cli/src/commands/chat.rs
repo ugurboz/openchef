@@ -84,7 +84,7 @@ async fn exchange(
         })
         .await
         .map_err(api)?;
-    let conversation = sent.conversation.id;
+    let mut conversation = sent.conversation.id;
     let after = sent.message.id;
     // Watched after the send: an answer that came first is in the watch's history.
     let seen = c
@@ -96,13 +96,33 @@ async fn exchange(
         .map_err(api)?;
     let answer = |m: &MessageWire| m.role == "chef" && m.id > after;
     let mut last: Option<MessageWire> = None;
-    for m in seen.messages.into_iter().filter(answer) {
-        said(&m)?;
-        last = Some(m);
-    }
+    let mut history: std::collections::VecDeque<MessageWire> = seen.messages.into();
     // Chef's turns when it first answered: one more means that turn is over.
     let mut turns = None;
     loop {
+        if let Some(m) = history.pop_front() {
+            if m.conversation != conversation || !answer(&m) {
+                continue;
+            }
+            if let Some(to) = &m.moved_to {
+                // Chef moved the work to another project (D-089): its answer comes
+                // from the conversation there (#704).
+                writeln!(std::io::stderr(), "{}", m.text)?;
+                conversation = to.conversation;
+                let seen = c
+                    .chat_watch(&ChatGetParams {
+                        id: conversation,
+                        limit: None,
+                    })
+                    .await
+                    .map_err(api)?;
+                history.extend(seen.messages);
+                continue;
+            }
+            said(&m)?;
+            last = Some(m);
+            continue;
+        }
         let note = tokio::select! {
             biased;
             n = c.notification() => n,
@@ -129,6 +149,10 @@ async fn exchange(
             continue; // notifications of later API versions
         }
         let m: MessageWire = serde_json::from_value(n.params).context("decode message")?;
+        if m.moved_to.is_some() {
+            history.push_back(m);
+            continue;
+        }
         if m.conversation != conversation || !answer(&m) {
             continue;
         }

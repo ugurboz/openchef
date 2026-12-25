@@ -355,6 +355,39 @@ async fn replay_two_turns_and_budget() {
     );
 }
 
+/// #704: a result's `total_cost_usd` adds up the session so far, across processes too
+/// (a resumed one starts from the cost before it). A turn costs what Claude counted
+/// since the last result.
+#[tokio::test]
+async fn replay_a_turn_costs_its_own_spend() {
+    let cost = |events: &[Event]| match terminal(events, "cost") {
+        EventBody::TurnCompleted(r) => r.usage.cost_usd,
+        EventBody::TurnFailed(f) => f.usage.cost_usd,
+        other => panic!("{other:?}"),
+    };
+    let near = |got: Option<f64>, want: f64| got.is_some_and(|g| (g - want).abs() < 1e-9);
+    let rp = replay("m17-auto.jsonl").await;
+    assert!(
+        near(cost(&rp.turns[0]), 0.002_082_89),
+        "{:?}",
+        cost(&rp.turns[0])
+    );
+    assert!(
+        near(cost(&rp.turns[1]), 0.000_150_59),
+        "{:?}",
+        cost(&rp.turns[1])
+    );
+    let rp = replay("m17-resume.jsonl").await;
+    assert!(
+        near(cost(&rp.turns[0]), 0.003_666_7),
+        "{:?}",
+        cost(&rp.turns[0])
+    );
+    // The second result spent nothing more.
+    let rp = replay("m16-budget.jsonl").await;
+    assert_eq!(cost(&rp.turns[1]), None);
+}
+
 /// Deltas are streamed, but the final text comes from the result alone (§6.1).
 #[tokio::test]
 async fn replay_streamed_text_is_not_the_final_text() {

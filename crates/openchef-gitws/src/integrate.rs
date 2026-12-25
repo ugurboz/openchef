@@ -461,14 +461,81 @@ impl Repo {
     }
 
     /// Whether `at` (a branch, or `HEAD`) holds a squashed commit of `task` made since `base`
-    /// (its [`TRAILER_TASK`] trailer): the task was merged although its branch is not.
-    /// `false` again once it was taken back.
+    /// (its [`TRAILER_TASK`] trailer) and `branch`, the task's own, has nothing newer: the
+    /// task was merged although its branch is not. `false` again once it was taken back,
+    /// or once a deferred turn added work after the merge.
     ///
     /// # Errors
     ///
     /// Git failures, an unknown `base`.
-    pub async fn holds_task(&self, at: &str, base: &str, task: &str) -> Result<bool, Error> {
-        Ok(!self.landed(at, base, task).await?.is_empty())
+    pub async fn holds_task(
+        &self,
+        at: &str,
+        base: &str,
+        task: &str,
+        branch: &str,
+    ) -> Result<bool, Error> {
+        let commits = self.landed(at, base, task).await?;
+        let Some(last) = commits.first() else {
+            return Ok(false);
+        };
+        // A branch deleted after the merge has nothing newer.
+        let Some(tip) = self.branch_head(branch).await else {
+            return Ok(true);
+        };
+        let show = |format: &'static str, rev: String| async move {
+            self.git
+                .line(&self.root, &["show", "--no-patch", format, &rev])
+                .await
+        };
+        // The squashed commit has the branch's files, unless the user rebased it; its
+        // author date stays the time of the merge even then.
+        if show("--format=%T", last.clone()).await? == show("--format=%T", tip.clone()).await? {
+            return Ok(true);
+        }
+        let merged = show("--format=%at", last.clone()).await?;
+        // Within the same second it is not known: not merged, which loses nothing.
+        Ok(self.committed_at(&tip).await? < merged.parse().unwrap_or(0))
+    }
+
+    /// The newest commit of `task` that stands in `at` with the files of a commit of
+    /// `branch`, the task's own: work added to the branch after that merge begins there.
+    ///
+    /// # Errors
+    ///
+    /// Git failures, an unknown `base` or `branch`.
+    pub async fn merged_up_to(
+        &self,
+        at: &str,
+        base: &str,
+        task: &str,
+        branch: &str,
+    ) -> Result<Option<String>, Error> {
+        let Some(last) = self.landed(at, base, task).await?.into_iter().next() else {
+            return Ok(None);
+        };
+        let tree = ["show", "--no-patch", "--format=%T", last.as_str()];
+        let files = self.git.line(&self.root, &tree).await?;
+        let range = format!("{base}..{branch}");
+        let own = self
+            .git
+            .line(&self.root, &["log", "--format=%T", &range])
+            .await?;
+        Ok(own.lines().any(|t| t == files).then_some(last))
+    }
+
+    /// When `rev` was committed, in seconds since 1970.
+    ///
+    /// # Errors
+    ///
+    /// Git failures, an unknown `rev`.
+    pub async fn committed_at(&self, rev: &str) -> Result<i64, Error> {
+        let at = self
+            .git
+            .line(&self.root, &["show", "--no-patch", "--format=%ct", rev])
+            .await?;
+        at.parse()
+            .map_err(|_| Error::Invalid(format!("{rev} has no commit time: {at:?}")))
     }
 
     /// The commits of `task` that stand in `at` since `base`, newest first: those made

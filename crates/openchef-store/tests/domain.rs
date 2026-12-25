@@ -33,7 +33,7 @@ use time::macros::datetime;
 
 struct Db {
     store: Store,
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
 }
 
 impl std::ops::Deref for Db {
@@ -59,7 +59,7 @@ async fn open_domain() -> Db {
     )
     .await
     .unwrap();
-    Db { store, _dir: dir }
+    Db { store, dir }
 }
 
 fn new_run_task() -> (Task, Vec<Step>) {
@@ -1491,6 +1491,71 @@ async fn a_request_deferred_later_keeps_its_attempt() {
     assert_eq!(resumed.attempt, Some(attempt.id));
 }
 
+/// R7.2: a deferred turn finishes a request within a step. A plan that failed left none,
+/// and a turn queued there would keep every retry from planning again.
+#[tokio::test]
+async fn a_task_without_steps_has_no_deferred_turn() {
+    let db = open_domain().await;
+    let (mut task, _) = new_run_task();
+    task.kind = Kind::Pipeline;
+    task.status = TaskStatus::Planning;
+    let (task, _) = db.create_task(task, Vec::new()).await.unwrap();
+    let a = queue(&db, &task.id, ApprovalKind::Command).await;
+    db.decide_approval(a.id, decision(ApprovalStatus::Deferred, None))
+        .await
+        .unwrap();
+    db.transition_task(
+        &task.id,
+        TaskStatus::Planning,
+        TaskStatus::NeedsAttention,
+        reason("no plan"),
+    )
+    .await
+    .unwrap();
+    let e = db.approve_deferred(a.id).await.unwrap_err();
+    assert!(
+        matches!(&e, Error::Invalid(m) if m.contains("retry it first")),
+        "{e}"
+    );
+    let still = db.approval(a.id).await.unwrap().status;
+    assert_eq!(still, ApprovalStatus::Deferred, "still the user's");
+}
+
+/// Chef may name the agent the user pinned when it retries a task; the pin stays the
+/// user's, so nothing moves the task off it later.
+#[tokio::test]
+async fn a_chef_pick_keeps_the_users_pin() {
+    let db = open_domain().await;
+    let (mut task, steps) = new_run_task();
+    task.agent_pin = Some("opus".into());
+    let (task, _) = db.create_task(task, steps).await.unwrap();
+    let pick = |agent: Option<&str>, model: Option<&str>| {
+        let (db, id) = (&db, &task.id);
+        let (agent, model) = (agent.map(str::to_owned), model.map(str::to_owned));
+        async move {
+            assert!(db.set_chef_pick(id, agent, model).await.unwrap());
+            db.task(id).await.unwrap()
+        }
+    };
+    let t = pick(Some("opus"), None).await;
+    assert_eq!((t.user_pin(), t.model_pin.as_deref()), (Some("opus"), None));
+    let t = pick(None, Some("claude:haiku")).await;
+    assert_eq!(
+        (t.user_pin(), t.model_pin.as_deref()),
+        (Some("opus"), Some("claude:haiku"))
+    );
+
+    // Without one, the choice is Chef's and may change again.
+    let free = create_run(&db).await;
+    for agent in ["gpt", "gem"] {
+        db.set_chef_pick(&free.id, Some(agent.into()), None)
+            .await
+            .unwrap();
+        let t = db.task(&free.id).await.unwrap();
+        assert_eq!((t.user_pin(), t.agent_pin.as_deref()), (None, Some(agent)));
+    }
+}
+
 #[tokio::test]
 async fn approval_needs_active_task() {
     let db = open_domain().await;
@@ -1658,21 +1723,41 @@ async fn prune_finished_tasks_and_old_rows() {
         []
     );
     let window = datetime!(2026-12-01 00:00:00 UTC);
+    for at in [
+        datetime!(2026-10-01 00:00:00 UTC),
+        datetime!(2026-12-20 00:00:00 UTC),
+    ] {
+        db.record_observation(openchef_store::ObservationRow {
+            pool: "claude-max".into(),
+            source: "L2".into(),
+            at,
+            exhausted: false,
+            windows: "[]".into(),
+        })
+        .await
+        .unwrap();
+    }
     let counted = db
         .prune(vec![done.id.clone()], window, 20, true)
         .await
         .unwrap();
     assert_eq!(
-        (counted.turns, counted.chef_actions, counted.spend),
-        (1, 1, 1)
+        (
+            counted.turns,
+            counted.chef_actions,
+            counted.spend,
+            counted.observations
+        ),
+        (1, 1, 1, 1)
     );
     assert_eq!(
         db.turns(s.id).await.unwrap().len(),
         1,
         "a dry run removes nothing"
     );
+    // The live task was finished when the list was made: a deferred turn runs by now.
     let pruned = db
-        .prune(vec![done.id.clone()], window, 20, false)
+        .prune(vec![done.id.clone(), live.id.clone()], window, 20, false)
         .await
         .unwrap();
     assert_eq!(pruned, counted);
@@ -1688,6 +1773,44 @@ async fn prune_finished_tasks_and_old_rows() {
         db.task(&done.id).await.unwrap().status,
         TaskStatus::Cancelled
     );
+}
+
+/// A pruned task's stored tool calls go. One with a deferred request is not pruned: the
+/// user can still approve it, and its turn needs the worktree.
+#[tokio::test]
+async fn prune_keeps_what_a_deferred_request_needs() {
+    let db = open_domain().await;
+    let mut ids = Vec::new();
+    for answer in [ApprovalStatus::Allowed, ApprovalStatus::Deferred] {
+        let (t, _) = start_attempt(&db).await;
+        let asked = queue(&db, &t.id, ApprovalKind::Command).await;
+        db.decide_approval(asked.id, decision(answer, None))
+            .await
+            .unwrap();
+        db.transition_task(
+            &t.id,
+            TaskStatus::Running,
+            TaskStatus::Failed,
+            reason("user"),
+        )
+        .await
+        .unwrap();
+        ids.push(t.id);
+    }
+    let late = datetime!(2026-12-30 00:00:00 UTC);
+    let old = db.finished_before(late).await.unwrap();
+    let old: Vec<TaskId> = old.into_iter().map(|t| t.id).collect();
+    assert_eq!(old, ids[..1]);
+    db.prune(old, late, 20, false).await.unwrap();
+    let raw = rusqlite::Connection::open(db.dir.path().join("state.db")).unwrap();
+    let calls: Vec<Option<String>> = raw
+        .prepare("SELECT request FROM approvals ORDER BY id")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    assert!(calls[0].is_none() && calls[1].is_some(), "{calls:?}");
 }
 
 /// The user approved the plan with its old check: with another one, the plan is no longer

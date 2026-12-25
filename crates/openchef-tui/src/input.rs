@@ -219,7 +219,7 @@ pub enum Command {
     Quick,
     /// `/mode`, `/permissions` or `/importance` without a value: the panel on that row.
     QuickAt(&'static str),
-    /// `/away [off|nosandbox]`: the away switch (D-079); on starts new tasks sandboxed
+    /// `/away [on|off|nosandbox]`: the away switch (D-079); on starts new tasks sandboxed
     /// unless `nosandbox`.
     Away {
         /// Away or back.
@@ -415,7 +415,7 @@ pub fn parse(line: &str) -> Result<Command, String> {
         "sandbox" => Ok(Command::Sandbox),
         "quick" => Ok(Command::Quick),
         "away" => match arg {
-            "" => Ok(Command::Away {
+            "" | "on" => Ok(Command::Away {
                 on: true,
                 sandbox: true,
             }),
@@ -427,7 +427,7 @@ pub fn parse(line: &str) -> Result<Command, String> {
                 on: false,
                 sandbox: false,
             }),
-            _ => Err("/away takes nothing, off or nosandbox".to_owned()),
+            _ => Err("/away takes on, off or nosandbox".to_owned()),
         },
         "decisions" => Ok(Command::Decisions),
         "side" => Ok(Command::Side),

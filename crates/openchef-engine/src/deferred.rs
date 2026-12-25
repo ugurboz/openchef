@@ -18,6 +18,7 @@ use crate::prompts::{chef_prompt, confined_note, deferred_fresh_prompt, deferred
 use crate::router::Agent;
 use crate::session::Live;
 use crate::steer::Order;
+use crate::step::patch_path;
 use crate::turn::TurnEnd;
 
 /// How one agent's deferred turn ended.
@@ -30,6 +31,9 @@ enum DeferredEnd {
         resets_at: Option<OffsetDateTime>,
     },
 }
+
+/// The patches of a stopped step's unfinished work, by the request finished meanwhile.
+const ASIDE: &str = "before-deferred-";
 
 /// A session a deferred turn continues: the native reference and its store row.
 type Source = (SessionRef, i64);
@@ -89,6 +93,7 @@ impl Run<'_> {
             Some(a) => self.resumable(&agent, a, &attempts).await?,
             None => None,
         };
+        self.set_aside(r.approval.id, i).await?;
         self.grant = Some(r.clone());
         let (mut exclude, mut earliest): (Vec<String>, Option<OffsetDateTime>) = (Vec::new(), None);
         loop {
@@ -452,6 +457,60 @@ impl Run<'_> {
         Ok(DeferredEnd::Over)
     }
 
+    /// Saves what a later step left unfinished in the worktree and takes it out, so the
+    /// deferred turn of the finished step `i` does not commit it as its own work, which
+    /// no reviewer would see. [`Run::put_back`] returns it. Not in the user's own folder,
+    /// where nothing is reset (D-049).
+    async fn set_aside(&self, approval: i64, i: usize) -> Result<(), Error> {
+        let finished = |s: &openchef_core::Step| s.status == openchef_core::StepStatus::Verified;
+        let wt = self.worktree()?;
+        if wt.in_place() || !finished(&self.steps[i]) || self.steps.iter().all(finished) {
+            return Ok(());
+        }
+        let (file, _) = patch_path(wt, &format!("{ASIDE}{approval}.patch"));
+        // There already: this turn runs again, over its own partial work.
+        if !file.exists() && wt.capture_patch(&file).await? {
+            wt.reset_to(&wt.head().await?).await?;
+        }
+        Ok(())
+    }
+
+    /// Puts the unfinished work [`Run::set_aside`] took out back, after the deferred turn
+    /// ended or was cancelled.
+    pub(crate) async fn put_back(&self) -> Result<(), Error> {
+        let Some(wt) = self.wt.as_ref() else {
+            return Ok(());
+        };
+        let (dir, _) = patch_path(wt, "");
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            return Ok(());
+        };
+        for file in entries.flatten().map(|e| e.path()) {
+            let name = file.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            if !name.starts_with(ASIDE) {
+                continue;
+            }
+            if wt.apply_patch(&file).await? {
+                std::fs::remove_file(&file)
+                    .map_err(|e| Error::Config(format!("remove {}: {e}", file.display())))?;
+                continue;
+            }
+            let kept = file.with_file_name(name.replacen(ASIDE, "unfinished-", 1));
+            std::fs::rename(&file, &kept)
+                .map_err(|e| Error::Config(format!("rename {}: {e}", file.display())))?;
+            self.notice(
+                0,
+                None,
+                format!(
+                    "the unfinished work of the step that stopped does not fit the deferred \
+                     work; it is saved in {}",
+                    kept.display()
+                ),
+            );
+        }
+        Ok(())
+    }
+
     /// The turn's work is committed in `sha`: the task returns where it was.
     async fn deferred_done(
         &mut self,
@@ -459,6 +518,7 @@ impl Run<'_> {
         a: Option<&Attempt>,
         sha: &str,
     ) -> Result<(), Error> {
+        self.put_back().await?;
         self.deferred_finished(r, a, "committed", sha);
         self.task = self
             .store()

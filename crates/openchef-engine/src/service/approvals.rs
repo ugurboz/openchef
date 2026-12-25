@@ -503,8 +503,20 @@ impl Service {
     ///
     /// [`Error::Settled`] when the request is not deferred (approved or rejected
     /// already); [`Error::Invalid`] while its task is active or finishing another
-    /// deferred request; store failures.
+    /// deferred request, or while another task works in its folder; store failures.
     pub async fn approve_deferred(&self, id: i64) -> Result<Approval, Error> {
+        // Another task may work in this one's folder by now: a done task holds none.
+        let _folder = match self.inner.store.approval(id).await?.task_id {
+            Some(tid) => {
+                let t = self.inner.store.task(&tid).await?;
+                if t.workspace == openchef_core::Workspace::Git {
+                    None
+                } else {
+                    Some(self.inner.folder_for(&tid, &t.repo_root).await?)
+                }
+            }
+            None => None,
+        };
         let announcing = self.inner.announce.lock().await;
         let r = match self.inner.store.approve_deferred(id).await {
             Ok(r) => r,

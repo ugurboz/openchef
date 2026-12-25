@@ -3595,6 +3595,19 @@ effort = \"high\"",
     let later = reload().await.unwrap();
     assert!(later.live.is_empty(), "{later:?}");
     assert_eq!(later.restart, ["agents.opus.effort"]);
+
+    // `/model` saves a profile, then the user edits it out of the file again.
+    let before = std::fs::read_to_string(&path).unwrap();
+    let mut models = router.models();
+    models.profile = Some(openchef_config::EffortProfile::Quality);
+    crate::settings::set_models(&router, &models, Some(path.clone()))
+        .await
+        .unwrap();
+    assert!(reload().await.unwrap().live.is_empty(), "in force already");
+    std::fs::write(&path, before).unwrap();
+    let _undone = reload().await.unwrap();
+    assert_eq!(router.models(), router.config().models);
+    assert_ne!(router.models(), models, "the file's profile is in force");
     r.chef.stop().await;
 }
 
