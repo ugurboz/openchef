@@ -564,7 +564,10 @@ fn may_work_in(dir: &std::path::Path, home: Option<&std::path::Path>) -> Result<
     let home = pathguard::resolve(None, &home).unwrap_or(home);
     let whose = if system::is_system(&real, &home) {
         "is in the operating system's folders"
-    } else if system::is_sensitive(&real, &home) {
+    } else if system::is_sensitive(&real, &home)
+        // Windows keeps it below `AppData`; elsewhere it is no one's settings either.
+        && !pathguard::is_within(&std::env::temp_dir(), &real).unwrap_or(false)
+    {
         "holds the user's settings or secrets"
     } else {
         return Ok(());

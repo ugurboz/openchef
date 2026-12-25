@@ -685,9 +685,15 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         for active in [false, true] {
-            h.unmerged.lock().unwrap().looked = None;
+            *h.unmerged.lock().unwrap() = Unmerged::default();
             let _listed = h.list(json!({ "active": active })).await.unwrap();
-            tokio::time::sleep(Duration::from_millis(500)).await;
+            // The look goes on in the background, longer on a busy machine.
+            for _ in 0..1000 {
+                if !h.unmerged.lock().unwrap().tasks.is_empty() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
             assert!(marked().await, "after a list with active: {active}");
         }
     }
