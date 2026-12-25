@@ -1458,7 +1458,7 @@ checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 
 [[package]]
 name = "openchef"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "clap",
@@ -1490,7 +1490,7 @@ dependencies = [
 
 [[package]]
 name = "openchef-api"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "openchef-config",
  "openchef-core",
@@ -1509,7 +1509,7 @@ dependencies = [
 
 [[package]]
 name = "openchef-config"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "insta",
  "openchef-core",
@@ -1524,7 +1524,7 @@ dependencies = [
 
 [[package]]
 name = "openchef-core"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "getrandom 0.4.3",
  "insta",
@@ -1537,7 +1537,7 @@ dependencies = [
 
 [[package]]
 name = "openchef-daemon"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "getrandom 0.4.3",
  "openchef-api",
@@ -1567,7 +1567,7 @@ dependencies = [
 
 [[package]]
 name = "openchef-engine"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "openchef-core",
  "openchef-fake",
@@ -1586,7 +1586,7 @@ dependencies = [
 
 [[package]]
 name = "openchef-fake"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "openchef-core",
  "openchef-procs",
@@ -1599,7 +1599,7 @@ dependencies = [
 
 [[package]]
 name = "openchef-gitws"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "sha2 0.11.3",
  "tempfile",
@@ -1610,7 +1610,7 @@ dependencies = [
 
 [[package]]
 name = "openchef-permissions"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "brush-parser",
  "openchef-core",
@@ -1626,7 +1626,7 @@ dependencies = [
 
 [[package]]
 name = "openchef-procs"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "libc",
  "serde",
@@ -1639,7 +1639,7 @@ dependencies = [
 
 [[package]]
 name = "openchef-quota"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "openchef-runtime",
  "serde",
@@ -1653,7 +1653,7 @@ dependencies = [
 
 [[package]]
 name = "openchef-router"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "openchef-config",
  "openchef-core",
@@ -1663,7 +1663,7 @@ dependencies = [
 
 [[package]]
 name = "openchef-runtime"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "jsonschema",
  "openchef-core",
@@ -1680,7 +1680,7 @@ dependencies = [
 
 [[package]]
 name = "openchef-sandbox"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "landlock",
  "libc",
@@ -1695,7 +1695,7 @@ dependencies = [
 
 [[package]]
 name = "openchef-store"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "openchef-core",
  "rusqlite",
@@ -1709,7 +1709,7 @@ dependencies = [
 
 [[package]]
 name = "openchef-tui"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "crossterm",
  "insta",

@@ -1,5 +1,53 @@
 # Changelog
 
+## 0.1.2 (beta)
+
+**New**
+
+- **Chef is your own Claude Code, with a team.** On Claude, Chef's session now has your
+  connectors, skills, web tools and `CLAUDE.md`, and it uses Claude's own subagents. The
+  other CLIs are the workers it manages. OpenChef still decides what may run.
+- **Chef hears you while it works.** What you write during a turn reaches Chef between two
+  steps (Claude and Codex). `esc` on an empty input stops the turn, not the tasks.
+- **Away means no permission box.** With `/away` on, Chef decides the requests, also the one
+  that is already open. `sudo`, system and private files and your own ask rules still wait
+  for you. While you are away, Chef can install packages and use the network on your
+  computer with nobody watching; `docs/security.md` says what stays closed.
+- **A done task says what it left open**, such as `changed no file` or `goal not reached`.
+- **Calmer screen:** formatted text in the chat, buttons on the task's own row, colours that
+  can be read on a light terminal, and boxes that follow the chosen row in small windows.
+
+**Fixed: your files and your work**
+
+- Taking a change back touches only the files of Chef's turn, and is refused when one of
+  them changed since. A merge no longer writes over a file that git ignores, and the
+  clean-up keeps worktrees with uncommitted work.
+- A request you approve after its task was merged is no longer lost: `openchef merge` brings
+  the new part in.
+- Chef loses no message when a turn fails, when you move to another folder, or at a restart.
+
+**Fixed: safety**
+
+- Command lines that change what a later command does are no longer read as harmless, and an
+  allow rule does not open files you denied. "Don't ask again" for a file change covers the
+  project, not every file on the computer.
+- What an agent writes never counts as your approval, and the sandbox and the review of
+  changes no longer follow links an agent planted.
+
+**Fixed: the rest**
+
+- Claude's cost counts each turn once, and `esc` stops the commands Codex started.
+- `/away on` works like `/away`, and the count of waiting requests stays on the status line.
+- `openchef daemon stop` also stops a daemon of another version.
+- Errors say what is wrong in plain words, and the first start works without a config.
+
+**Windows**
+
+- The install command updates an OpenChef that is running; you no longer stop it first
+  ([#693](https://github.com/ugurboz/openchef/issues/693)).
+- `openchef doctor` says that Antigravity cannot work in the Windows sandbox. Its tasks fail
+  in sandbox mode and while you are away.
+
 ## 0.1.1 (beta)
 
 **New**

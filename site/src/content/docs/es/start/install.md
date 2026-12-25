@@ -43,12 +43,7 @@ compilación estática (musl). Vuelve a ejecutarlo para actualizar.
 powershell -ExecutionPolicy Bypass -c "irm https://github.com/ugurboz/openchef/releases/latest/download/openchef-installer.ps1 | iex"
 ```
 
-Para actualizar, vuelve a ejecutarlo, pero antes detén el daemon en segundo plano: Windows no
-reemplaza un programa en ejecución y el script termina con un error.
-
-```powershell
-openchef daemon stop
-```
+Vuelve a ejecutarlo para actualizar.
 
 ## Descarga manual
 

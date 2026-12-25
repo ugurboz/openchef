@@ -36,11 +36,7 @@ curl --proto '=https' --tlsv1.2 -LsSf https://github.com/ugurboz/openchef/releas
 powershell -ExecutionPolicy Bypass -c "irm https://github.com/ugurboz/openchef/releases/latest/download/openchef-installer.ps1 | iex"
 ```
 
-升级时重新运行该命令即可，但请先停止后台 daemon：Windows 无法替换正在运行的程序，脚本会报错退出。
-
-```powershell
-openchef daemon stop
-```
+再次运行同一命令即可升级。
 
 ## 手动下载
 
