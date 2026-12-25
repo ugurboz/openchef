@@ -46,10 +46,9 @@ impl App {
             .filter(|x| x.id != a.id)
             .cloned()
             .collect();
-        // The user settled it in this box: the next request needs no new key guard.
-        let opened = self.modal_opened;
+        // The next request that takes the box gets the key guard too: a second Enter
+        // was meant for this one (#704).
         self.set_approvals(rest);
-        self.modal_opened = opened;
         vec![Cmd::RefreshApprovals]
     }
 

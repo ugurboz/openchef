@@ -476,7 +476,9 @@ pub(crate) fn screen(app: &App, f: &mut Frame<'_>, area: Rect) {
         f.render_widget(
             Paragraph::new(Line::styled(
                 format!(" {why} · the ACP agents' sign-in is checked when they first run"),
-                Style::new().fg(crate::view::WARN),
+                Style::new()
+                    .fg(crate::view::WARN)
+                    .add_modifier(Modifier::BOLD),
             )),
             Rect::new(x, y, width, 1),
         );

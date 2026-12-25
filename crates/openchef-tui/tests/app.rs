@@ -858,6 +858,69 @@ fn a_stopped_daemon_starts_when_the_user_asks() {
     assert_eq!(typed(&mut app, "/start"), [Cmd::StartDaemon]);
 }
 
+/// #704: what the user asks while the service is down is not queued to run whenever
+/// it is back, maybe hours later: the text stays in the input, and the notice still
+/// offers to start the service.
+#[test]
+fn nothing_is_sent_while_the_service_is_down() {
+    let mut app = connected();
+    app.update(Msg::Disconnected("the daemon is not running".into()));
+    let cmds = typed(&mut app, "add a dark mode");
+    assert!(
+        !cmds.iter().any(|c| matches!(c, Cmd::ChatSend { .. })),
+        "{cmds:?}"
+    );
+    assert_eq!(app.input.text(), "add a dark mode");
+    assert!(!app.chat.sending);
+    let notice = app.notice.clone().unwrap_or_default();
+    assert!(
+        notice.contains("not running") && notice.ends_with("Start it"),
+        "{notice}"
+    );
+    let cmds = typed(&mut app, "/away");
+    assert!(
+        !cmds.iter().any(|c| matches!(c, Cmd::SetAway(_))),
+        "{cmds:?}"
+    );
+    // Once it runs again, the same line goes out.
+    app.update(Msg::Connected);
+    app.input.set("");
+    let cmds = typed(&mut app, "add a dark mode");
+    assert!(
+        cmds.iter().any(|c| matches!(c, Cmd::ChatSend { .. })),
+        "{cmds:?}"
+    );
+}
+
+/// #704: a box drawn over a popup takes the keys; the popup waits behind it.
+#[test]
+fn a_box_over_a_popup_takes_the_keys() {
+    let mut app = connected();
+    let t0 = time::OffsetDateTime::UNIX_EPOCH + time::Duration::hours(1);
+    app.now = Some(t0);
+    app.update(Msg::Approvals(vec![request(
+        7,
+        "command",
+        "cargo test",
+        &[],
+    )]));
+    typed(&mut app, "/approvals");
+    // A popup asked for earlier comes while the box is open, as a diff does.
+    app.popup = Some(openchef_tui::app::Popup {
+        title: "Changes".into(),
+        lines: vec!["diff --git a/x b/x".into()],
+        diff: true,
+        scroll: 0,
+    });
+    assert!(app.modal.is_some());
+    app.now = Some(t0 + time::Duration::seconds(1));
+    assert_eq!(
+        app.update(key(KeyCode::Char('1'))),
+        [decide(7, openchef_api::Verdict::Allow, None)]
+    );
+    assert!(app.popup.is_some(), "the popup is still there behind it");
+}
+
 /// #483: `/settings` over a `config.toml` the daemon cannot read does not wait for
 /// values that never come: the screen closes and the reasons open in full.
 #[test]
@@ -1192,6 +1255,11 @@ fn requests_are_answered_in_their_box() {
         ),
         "the box moves on to the next request"
     );
+    // #704: a second Enter or digit pressed at once was meant for the request that
+    // left; the next one is read first.
+    assert_eq!(app.update(key(KeyCode::Enter)), Vec::new(), "too soon");
+    assert_eq!(app.update(key(KeyCode::Char('2'))), Vec::new(), "too soon");
+    at(&mut app, 5_600);
     assert_eq!(
         app.update(key(KeyCode::Char('2'))),
         [decide(8, openchef_api::Verdict::Answer, Some("postgres"))]
@@ -3729,6 +3797,27 @@ fn the_sandbox_box_fits_80_columns() {
     }
 }
 
+/// #704: at 60 columns the `/sandbox` box puts each mode under the other, so nothing
+/// is cut.
+#[test]
+fn the_sandbox_box_fits_60_columns() {
+    let mut app = connected();
+    typed(&mut app, "/sandbox");
+    app.update(sandbox_ok());
+    let s = screen(&app, 60, 30);
+    for want in [
+        "where your rules allow",
+        "only the task's worktree",
+        "as the sandbox policy allows",
+        "routine → Chef, critical → you",
+        "Chef decides all, in the sandbox",
+        "2 s window after Chef allows",
+        "pending requests shown to you",
+    ] {
+        assert!(s.contains(want), "{want:?} cut:\n{s}");
+    }
+}
+
 /// #152, D-067: the `/settings` box fits an 80-column terminal: no value is cut, and a
 /// wide one shows the labels whole.
 #[test]
@@ -3957,6 +4046,15 @@ fn new_resume_and_continue() {
     assert!(app.modal.is_none());
     app.update(both());
     insta::assert_snapshot!("resume", screen(&app, 100, 16));
+    // #704: at 60 columns each row still says when it was spoken in.
+    let narrow = screen(&app, 60, 16);
+    for title in ["add a dark mode", "fix the flaky login test"] {
+        let row = narrow
+            .lines()
+            .find(|l| l.contains('│') && l.contains(title))
+            .unwrap_or_else(|| panic!("{title}:\n{narrow}"));
+        assert!(row.contains("2026-12-05 09:30"), "{narrow}");
+    }
     app.modal_opened = None;
     app.update(key(KeyCode::Down));
     assert_eq!(app.update(key(KeyCode::Enter)), [Cmd::ChatWatch(2)]);
@@ -5606,6 +5704,50 @@ fn the_clis_screen_has_a_command_and_a_label() {
     let (column, row) = spot(&app, "CLIs ›");
     app.update(Msg::Click(column, row));
     assert!(app.clis_open);
+}
+
+/// #707: gold reads 3.3:1 on a light terminal's own background, so gold text alone on
+/// a line is bold.
+#[test]
+fn gold_text_alone_on_a_line_is_bold() {
+    // Every gold letter of the row that holds `needle` is bold, and there is one.
+    fn bold_on(app: &App, needle: &str) -> bool {
+        let mut t = Terminal::new(TestBackend::new(120, 24)).unwrap();
+        t.draw(|f| openchef_tui::view::view(app, f)).unwrap();
+        let buf = t.backend().buffer();
+        let row = (0..24)
+            .find(|&y| {
+                let line: String = (0..120).map(|x| buf[(x, y)].symbol().to_owned()).collect();
+                line.contains(needle)
+            })
+            .unwrap_or_else(|| panic!("no {needle:?}"));
+        // Letters only: a box's gold edge is no text.
+        let gold: Vec<_> = (0..120)
+            .map(|x| &buf[(x, row)])
+            .filter(|c| {
+                c.fg == ratatui::style::Color::Indexed(136)
+                    && c.symbol().chars().any(char::is_alphanumeric)
+            })
+            .collect();
+        !gold.is_empty()
+            && gold
+                .iter()
+                .all(|c| c.modifier.contains(ratatui::style::Modifier::BOLD))
+    }
+    let mut app = connected();
+    app.cwd = "/r".into(); // task A runs in /r
+    typed(&mut app, "/sandbox");
+    app.update(sandbox_ok());
+    assert!(bold_on(&app, "keep normal mode"));
+    app.update(key(KeyCode::Esc));
+    typed(&mut app, "/sandbox");
+    app.update(Msg::SandboxCheck(Box::new(
+        openchef_api::SandboxCheckWire {
+            supported: false,
+            reason: Some("Landlock is not enabled".into()),
+        },
+    )));
+    assert!(bold_on(&app, "does not work here"));
 }
 
 /// Text on a filled surface brings its own colour: the terminal's own text colour is

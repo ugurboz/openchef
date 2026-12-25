@@ -276,6 +276,32 @@ pub enum Cmd {
     StartDaemon,
 }
 
+impl Cmd {
+    /// A call that changes something for the user (says, decides, cancels, switches),
+    /// as opposed to a read that the next connection makes again.
+    fn acts(&self) -> bool {
+        matches!(
+            self,
+            Self::ChatSend { .. }
+                | Self::Cancel(_)
+                | Self::Retry(_)
+                | Self::Merge(_)
+                | Self::Decide(_)
+                | Self::ApprovePlan(_)
+                | Self::RejectPlan(_)
+                | Self::EditPlan { .. }
+                | Self::SavePlan(_)
+                | Self::SetSettings { .. }
+                | Self::SetConfig(_)
+                | Self::SwitchCli(_)
+                | Self::SetSandbox(_)
+                | Self::SetAway(_)
+                | Self::SetChef(_)
+                | Self::StopChef
+        )
+    }
+}
+
 /// Which pane keys go to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Focus {
@@ -912,6 +938,34 @@ impl App {
 
     /// Applies `msg` and returns the daemon calls it needs.
     pub fn update(&mut self, msg: Msg) -> Vec<Cmd> {
+        let by_user = matches!(msg, Msg::Key(_) | Msg::Paste(_) | Msg::Click(..));
+        let cmds = self.handle(msg);
+        if by_user && matches!(self.link, Link::Down(_)) {
+            self.hold_back(cmds)
+        } else {
+            cmds
+        }
+    }
+
+    /// While the service is down, what the user asks for is not queued: it would run
+    /// whenever the service is back, maybe hours later (#704). A message goes back into
+    /// the input, and the notice still offers to start the service.
+    fn hold_back(&mut self, cmds: Vec<Cmd>) -> Vec<Cmd> {
+        let (held, rest): (Vec<Cmd>, Vec<Cmd>) = cmds.into_iter().partition(Cmd::acts);
+        if held.is_empty() {
+            return rest;
+        }
+        let why = format!("The OpenChef service is not running, so nothing was sent · {START_IT}");
+        self.notice = Some(why.clone());
+        for c in held {
+            if let Cmd::ChatSend { text, .. } = c {
+                self.chat_refused(&text, why.clone());
+            }
+        }
+        rest
+    }
+
+    fn handle(&mut self, msg: Msg) -> Vec<Cmd> {
         match msg {
             Msg::Key(k) => self.key(k),
             Msg::Paste(text) => self.paste(&text),
