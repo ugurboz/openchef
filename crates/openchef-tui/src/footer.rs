@@ -153,17 +153,26 @@ pub fn economy_words(step: &str) -> &str {
     }
 }
 
-/// `◉ Chef <model·effort> <state> · N agents · ⚠ N waiting` (D-046); the count only
-/// while agents run.
+/// `⚠ N waiting · ◉ Chef <model·effort> <state> · N agents` (D-046); the count only
+/// while agents run. What waits for the user comes first: the line is cut at its end.
 #[must_use]
 pub fn status_line(app: &App) -> Line<'static> {
     let dim = Style::new().fg(DIM);
     let sep = || Span::styled(" · ", dim);
     let agents = app.agents().len();
-    let mut spans = vec![
-        Span::styled(" ◉ Chef", Style::new().fg(ACCENT)),
-        Span::styled(chef(app), dim),
-    ];
+    let mut spans = Vec::new();
+    let waiting = app.waiting_for_user().count();
+    if waiting > 0 {
+        spans.push(Span::styled(
+            format!(" ⚠ {waiting} waiting · /approvals"),
+            Style::new()
+                .fg(crate::view::WARN)
+                .add_modifier(Modifier::BOLD),
+        ));
+        spans.push(Span::styled(" ·", dim));
+    }
+    spans.push(Span::styled(" ◉ Chef", Style::new().fg(ACCENT)));
+    spans.push(Span::styled(chef(app), dim));
     if agents > 0 {
         spans.push(sep());
         spans.push(Span::styled(
@@ -195,16 +204,6 @@ pub fn status_line(app: &App) -> Line<'static> {
     {
         spans.push(sep());
         spans.push(Span::styled(extra.to_owned(), dim));
-    }
-    let waiting = app.waiting_for_user().count();
-    if waiting > 0 {
-        spans.push(sep());
-        spans.push(Span::styled(
-            format!("⚠ {waiting} waiting · /approvals"),
-            Style::new()
-                .fg(crate::view::WARN)
-                .add_modifier(Modifier::BOLD),
-        ));
     }
     let deciding = app.chef_deciding();
     if deciding > 0 {
