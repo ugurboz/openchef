@@ -2631,6 +2631,123 @@ async fn review_round_limit_commits_with_open_findings() {
     stop(&s).await;
 }
 
+/// An agent's edit that writes `text` to `out.txt`, then answers `answer`.
+fn writing(answer: &str, text: &'static str) -> Turn {
+    Turn::editing(answer, move |dir: &Path| {
+        std::fs::write(dir.join("out.txt"), text).map_err(|e| e.to_string())
+    })
+}
+
+/// A `high` pipeline (two review rounds) whose plan the council let through at once.
+async fn high_pipeline(e: &Env, s: &Service) -> TaskId {
+    e.codex.push([Turn::completed(council_answer(&[]))]);
+    approved_pipeline(e, s, "high").await
+}
+
+/// A finding reported again in the next round lives on in that round's row: once it is
+/// fixed nothing of it stays open.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_finding_reported_twice_is_settled_once() {
+    let e = env().await;
+    let s = e.service_deps(|d| without_audit(&mut d.engine.debate));
+    let id = high_pipeline(&e, &s).await;
+    let found = || Turn::completed(review_answer(&[("F1", "blocker", Some("out.txt"))]));
+    e.claude.push([
+        writing("done", "one"),
+        writing("I changed something", "two"),
+        writing("FIXED F1", "three"),
+    ]);
+    e.codex.push([found(), found()]);
+    s.approve(&id).await.unwrap();
+    e.wait_status(&id, TaskStatus::Done).await;
+    let f1 = |status: &str| ("F1".to_owned(), status.to_owned());
+    assert_eq!(
+        statuses(&e, &id, 1).await,
+        [f1("dismissed"), f1("fixed")],
+        "{:?}",
+        e.store.findings(&id).await
+    );
+    stop(&s).await;
+}
+
+/// Reviewers number their findings anew each round, so two disputes can share an id:
+/// the arbiter rules on each of them.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_arbiter_tells_disputes_of_two_rounds_apart() {
+    let e = env().await;
+    let s = e.three_providers_with(|d| {
+        without_audit(&mut d.engine.debate);
+        d.engine.debate.max_turns_per_task = Some(7);
+    });
+    let id = high_pipeline(&e, &s).await;
+    e.claude.push([
+        writing("done", "one"),
+        writing("REBUT F1: it is meant so\nFIXED F2", "two"),
+        writing("REBUT F1: that is fine", "three"),
+        writing("FIXED R2-F1", "four"),
+    ]);
+    e.codex.push([
+        Turn::completed(review_answer(&[
+            ("F1", "blocker", Some("out.txt")),
+            ("F2", "major", Some("out.txt")),
+        ])),
+        Turn::completed(review_answer(&[("F1", "major", Some("out.txt"))])),
+    ]);
+    e.agy.push([Turn::completed(
+        serde_json::json!({"verdicts": [
+            {"id": "R1-F1", "verdict": "dismiss", "reason": "it is meant so"},
+            {"id": "R2-F1", "verdict": "uphold", "reason": "it is not fine"}
+        ]})
+        .to_string(),
+    )]);
+    s.approve(&id).await.unwrap();
+    e.wait_status(&id, TaskStatus::Done).await;
+    assert_eq!(e.agy.turns().len(), 1, "no repair turn");
+    let got = statuses(&e, &id, 1).await;
+    let got: Vec<(&str, &str)> = got.iter().map(|(f, s)| (f.as_str(), s.as_str())).collect();
+    assert_eq!(got, [("F1", "dismissed"), ("F2", "fixed"), ("F1", "fixed")]);
+    stop(&s).await;
+}
+
+/// An implementer that ignores the interrupt of its fix turn is stopped for good before
+/// its work is verified, reviewed and committed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stuck_fix_turn_ends_before_the_work_is_judged() {
+    let e = env().await;
+    let s = e.service_deps(|d| {
+        without_audit(&mut d.engine.debate);
+        d.engine.limits.idle_timeout = Duration::from_millis(200);
+        d.engine.limits.stop_wait = Duration::from_millis(200);
+    });
+    let id = high_pipeline(&e, &s).await;
+    e.claude.push([
+        writing("done", "one"),
+        Turn {
+            hang: true,
+            ignore_interrupt: true,
+            ..Turn::default()
+        },
+    ]);
+    let (claude, open) = (e.claude.clone(), Arc::new(std::sync::Mutex::new(None)));
+    let seen = Arc::clone(&open);
+    let clean = review_answer(&[]);
+    e.codex.push([
+        Turn::completed(review_answer(&[("F1", "blocker", Some("out.txt"))])),
+        Turn::editing(clean, move |_: &Path| {
+            *seen.lock().unwrap() = Some(claude.live());
+            Ok(())
+        }),
+    ]);
+    s.approve(&id).await.unwrap();
+    e.wait_status(&id, TaskStatus::Done).await;
+    assert_eq!(
+        *open.lock().unwrap(),
+        Some(0),
+        "sessions of the implementer"
+    );
+    stop(&s).await;
+}
+
 /// With no agent of another provider the review is skipped, said so, and the step is
 /// committed: the implementer's provider never reviews its own work.
 #[tokio::test(flavor = "multi_thread")]
@@ -2778,6 +2895,26 @@ async fn council_revises_a_high_plan() {
     );
     let done = events_of(&s, &t.id, EventKind::CouncilFinished).await;
     assert_eq!(done.last().unwrap().status.as_deref(), Some("locked"));
+    stop(&s).await;
+}
+
+/// A council finding reported again is settled once too, and does not hold the merge.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_council_finding_reported_twice_is_settled_once() {
+    let e = env().await;
+    let s = e.service();
+    let plan = |title: &str| Turn::completed(plan_doc("critical", title));
+    e.claude
+        .push([plan("first"), plan("second"), plan("third")]);
+    let found = || Turn::completed(council_answer(&[("F1", "blocker", Some("step 1"))]));
+    e.codex
+        .push([found(), found(), Turn::completed(council_answer(&[]))]);
+    let mut req = e.run("plan carefully");
+    req.importance = Some("critical".parse().unwrap());
+    let t = s.pipeline(req, false).await.unwrap();
+    e.wait_status(&t.id, TaskStatus::AwaitingApproval).await;
+    let f1 = |status: &str| ("gpt/F1".to_owned(), status.to_owned());
+    assert_eq!(statuses(&e, &t.id, 0).await, [f1("dismissed"), f1("fixed")]);
     stop(&s).await;
 }
 
@@ -3798,6 +3935,43 @@ async fn team_conflict_sends_the_step_back() {
     );
     let d = s.get(&id).await.unwrap();
     assert!(d.steps.iter().any(|st| st.retries == 1), "{d:?}");
+    stop(&s).await;
+}
+
+/// A step the queue refused for good starts over when the task is tried again: its agent
+/// works on it, the refused commit is not queued once more.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn team_retry_works_on_the_refused_step_again() {
+    let e = env().await;
+    let s = e.service_deps(|d| d.engine.limits.max_retries = 0);
+    let id = team_pipeline(&e, &s, &[("a", &["a.txt"]), ("b", &["b.txt"])]).await;
+    let shared = |dir: &Path| {
+        let n = worker_step(dir);
+        std::fs::write(dir.join("shared.txt"), format!("from step {n}\n"))
+            .map_err(|e| e.to_string())
+    };
+    e.claude
+        .push([Turn::editing("one", shared), Turn::editing("two", shared)]);
+    s.approve(&id).await.unwrap();
+    let parked = e.wait_status(&id, TaskStatus::NeedsAttention).await;
+    assert!(
+        parked.reason.as_deref().unwrap_or("").contains("conflicts"),
+        "{parked:?}"
+    );
+    wait_for(async || !s.get(&id).await.unwrap().driving).await;
+    let before = e.claude.turns().len();
+    e.claude.push([Turn::editing("again", |dir: &Path| {
+        let mut text = std::fs::read_to_string(dir.join("shared.txt")).unwrap_or_default();
+        text.push_str("and the other step\n");
+        std::fs::write(dir.join("shared.txt"), text).map_err(|e| e.to_string())
+    })]);
+    s.retry(&id).await.unwrap();
+    e.wait_status(&id, TaskStatus::Done).await;
+    assert_eq!(e.claude.turns().len(), before + 1);
+    assert_eq!(
+        integrations(&s, &id).await,
+        ["integrated", "conflict", "integrated"]
+    );
     stop(&s).await;
 }
 

@@ -5,12 +5,13 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use openchef_core::Attempt;
 use openchef_procs::Identity;
-use openchef_runtime::SessionRef;
+use openchef_runtime::{FailureKind, SessionRef};
 use openchef_store::{NewSession, Store};
 
 use crate::engine::{Error, Run};
 use crate::router::Agent;
 use crate::runtimes::DynSession;
+use crate::turn::TurnEnd;
 
 /// Implements `on_spawn` for one session row: the first process creates the row, later
 /// processes (respawns within the conversation) update it. Both happen before the
@@ -158,6 +159,28 @@ impl Run<'_> {
             (Ok(()), Ok(())) => Ok(()),
             (Err(e), _) => Err(Error::Session(format!("close session {}: {e}", live.row))),
             (Ok(()), Err(e)) => Err(e.into()),
+        }
+    }
+
+    /// Closes `live` when its turn broke off: an agent that ignored the interrupt goes on
+    /// writing until then, also while its work is verified and committed.
+    pub(crate) async fn close_broken(
+        &self,
+        end: &TurnEnd,
+        live: &mut Option<Live>,
+        step: u32,
+        attempt: i64,
+    ) {
+        if let TurnEnd::Failed(f) = end
+            && matches!(
+                f.kind,
+                FailureKind::Crashed
+                    | FailureKind::Protocol
+                    | FailureKind::Interrupted
+                    | FailureKind::Timeout
+            )
+        {
+            self.close_quietly(live.take(), step, attempt).await;
         }
     }
 
