@@ -1417,6 +1417,21 @@ mod tests {
         again.stop().await;
 
         // A raised budget counts from the next start, not from the next midnight.
+        // Daemons up to v0.1.1 stored the budget windows too: they count for nothing.
+        db.record_observation(super::row(&Observation {
+            pool: "api".into(),
+            source: Source::Estimate,
+            at: now,
+            windows: vec![Window {
+                name: "daily_usd".into(),
+                utilization: 1.0,
+                resets_at: Some(datetime!(2026-11-27 00:00 +3)),
+                duration: Some(Duration::from_hours(24)),
+            }],
+            exhausted: false,
+        }))
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
         let mut s = settings(&db, &c, Vec::new());
         s.offset = local;
         s.budgets = BTreeMap::from([(

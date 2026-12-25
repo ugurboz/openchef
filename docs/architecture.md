@@ -746,7 +746,8 @@ attached. Unanswered requests time out after 15 min as **deny**.
 `.openchef/settings.local.toml`, which the daemon lists in `.git/info/exclude`. "Never
 ask again" allows every tool (`Bash`, `Read`, `Edit`, `WebFetch`, `WebSearch`,
 `mcp__*`) in the user's `~/.openchef/settings.toml`; `openchef init` offers the same
-choice. Deny rules, the user's ask rules and the invariants still decide first. A
+choice. Deny rules, the user's ask rules and the invariants still decide first; a request
+the user's ask rule raises does not offer either (D-141). A
 running session reads the settings files again before it asks, so an answer applies
 to its next request.
 
