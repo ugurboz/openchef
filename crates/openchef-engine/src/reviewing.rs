@@ -132,6 +132,8 @@ impl Run<'_> {
             judged.pools.push(pool);
         }
         let mut round = earlier.last_round;
+        // The findings this attempt reports fixed that no review has confirmed yet.
+        let mut claimed: Vec<String> = Vec::new();
         while round < self.depth(level).review_rounds {
             round += 1;
             // Before the state is hashed and reviewers read the change; a fix round may
@@ -148,7 +150,10 @@ impl Run<'_> {
                 .review_round(i, agent, round, &open, &mut level)
                 .await?
             {
-                Round::Skipped => break,
+                Round::Skipped => {
+                    self.claimed_fixed(index, round - 1, claimed).await?;
+                    break;
+                }
                 Round::Reviewed {
                     reviewer,
                     attempt,
@@ -211,17 +216,10 @@ impl Run<'_> {
                     return self.exhausted(i, a, live.take(), agent, &f).await;
                 }
             }
+            claimed = review::fixed_claims(&answer);
+            claimed.retain(|id| open.iter().any(|f| &f.id == id));
             if round >= self.depth(level).review_rounds {
-                // No review is left to confirm the last fixes: take the implementer's word
-                // for those it reports fixed; the rest stay open for the report.
-                let claimed: Vec<(String, Option<String>)> = review::fixed_claims(&answer)
-                    .into_iter()
-                    .filter(|id| open.iter().any(|f| &f.id == id))
-                    .map(|id| (id, None))
-                    .collect();
-                self.store()
-                    .settle_findings(&self.task.id, index, round, claimed, "fixed")
-                    .await?;
+                self.claimed_fixed(index, round, claimed).await?;
                 break;
             }
             if open.is_empty() {
@@ -244,6 +242,16 @@ impl Run<'_> {
             }
         }
         self.commit(i, a, agent).await
+    }
+
+    /// No review is left to confirm the last fixes, those of `round`'s findings: takes the
+    /// implementer's word for the ones it reports fixed; the rest stay open for the report.
+    async fn claimed_fixed(&self, step: u32, round: u32, ids: Vec<String>) -> Result<(), Error> {
+        let ids = ids.into_iter().map(|id| (id, None)).collect();
+        self.store()
+            .settle_findings(&self.task.id, step, round, ids, "fixed")
+            .await?;
+        Ok(())
     }
 
     /// Closes the last round's rows of findings `round` reports again: they go on in its

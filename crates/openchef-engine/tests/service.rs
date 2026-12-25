@@ -2631,6 +2631,43 @@ async fn review_round_limit_commits_with_open_findings() {
     stop(&s).await;
 }
 
+/// The same when a round is left but cannot run (its budget, quota or reviewer is gone):
+/// else the merge would wait for the user over findings that are fixed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_skipped_round_takes_the_implementers_word_too() {
+    let e = env().await;
+    // The critique, the first review and its fix turn; the second round has none left.
+    let s = e.service_deps(|d| d.engine.debate.max_turns_per_task = Some(3));
+    let id = high_pipeline(&e, &s).await;
+    e.claude.push([
+        Turn::editing("done", write_file),
+        writing("FIXED F1\nI could not get to F2.", "two"),
+    ]);
+    e.codex.push([Turn::completed(review_answer(&[
+        ("F1", "blocker", Some("out.txt")),
+        ("F2", "major", Some("out.txt")),
+    ]))]);
+    let _a = s.approve(&id).await.unwrap();
+    e.wait_status(&id, TaskStatus::Done).await;
+    assert_eq!(e.codex.turns().len(), 2, "the critique and one review");
+    let status: Vec<(String, String)> = e
+        .store
+        .findings(&id)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|f| (f.finding, f.status))
+        .collect();
+    assert_eq!(
+        status,
+        [
+            ("F1".to_owned(), "fixed".to_owned()),
+            ("F2".to_owned(), "open".to_owned())
+        ]
+    );
+    stop(&s).await;
+}
+
 /// An agent's edit that writes `text` to `out.txt`, then answers `answer`.
 fn writing(answer: &str, text: &'static str) -> Turn {
     Turn::editing(answer, move |dir: &Path| {
