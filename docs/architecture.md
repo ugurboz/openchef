@@ -838,10 +838,12 @@ which spends no tokens (D-128):
 - **Retention (D-099, #252):** a done, failed or cancelled task older than
   `[retention] days` (30; 0 keeps everything) loses its worktrees and branches, its
   shadow, its event logs, its turns and Chef's actions on it; chat messages, step costs
-  (each pool keeps its newest 20), spend and Chef's moves older than the window (at
-  least 31 days) and Chef's older logs go too. The task and step rows stay. A worktree
+  (each pool keeps its newest 20), spend, quota readings and Chef's moves older than the
+  window (at least 31 days) and Chef's older logs go too, and so do the task's sandbox
+  temp folder and a folder task's own cache. The task and step rows stay. A worktree
   whose work is not merged and changes files, or that holds work no commit has (D-139),
-  is kept. The daemon prunes once a day;
+  is kept, and so is everything of a task with a deferred request (D-142). The daemon
+  prunes once a day;
   `openchef gc` does it by hand (`--dry-run` shows it).
 
 ---
@@ -1236,7 +1238,9 @@ user; it has been deferred — continue with the remaining work and leave a clea
 and stored with its full context (step, session, command, reason). On return the user
 reviews the deferred queue: `openchef deferred` lists it; approving an item makes OpenChef
 resume that step's session with the approval and a turn that completes the deferred part,
-then re-verify. Rejecting it closes the item.
+then re-verify. Rejecting it closes the item. What a later step left unfinished in the
+worktree is set aside for that turn and put back after it. Work the turn commits after the
+task was merged is merged with a second `openchef merge` (D-142).
 
 Users tune the classes with the same rule syntax as §9.1:
 

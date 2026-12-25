@@ -21,9 +21,10 @@ impl Actor {
         &self,
         method: &str,
         params: &Value,
-        cancel: CancellationToken,
         reply: oneshot::Sender<Result<Value, RpcError>>,
     ) {
+        // The running turn's requests end with it; outside a turn nobody waits for one.
+        let cancel = self.turn.as_ref().map(|t| t.perms.clone());
         match method {
             "item/commandExecution/requestApproval" => {
                 let Some(p) = parse::<CommandApproval>(params) else {
@@ -136,10 +137,14 @@ impl Actor {
     pub(super) fn decide(
         &self,
         request: ApprovalRequest,
-        cancel: CancellationToken,
+        cancel: Option<CancellationToken>,
         reply: oneshot::Sender<Result<Value, RpcError>>,
         answer: fn(&Decision) -> Value,
     ) {
+        let Some(cancel) = cancel else {
+            drop(reply.send(Ok(answer(&Decision::deny("no turn of OpenChef's runs")))));
+            return;
+        };
         let approver = Arc::clone(&self.spec.approver);
         let (internal, turn) = (self.internal_tx.clone(), self.turn.as_ref().map(|t| t.id));
         drop(tokio::spawn(async move {
@@ -158,9 +163,13 @@ impl Actor {
     pub(super) fn answer_questions(
         &self,
         input: UserInput,
-        cancel: CancellationToken,
+        cancel: Option<CancellationToken>,
         reply: oneshot::Sender<Result<Value, RpcError>>,
     ) {
+        let Some(cancel) = cancel else {
+            drop(reply.send(Err(RpcError::server("no turn of OpenChef's runs"))));
+            return;
+        };
         let approver = Arc::clone(&self.spec.approver);
         let session = self.session.clone();
         drop(tokio::spawn(async move {

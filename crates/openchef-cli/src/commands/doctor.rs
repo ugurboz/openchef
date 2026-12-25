@@ -53,11 +53,36 @@ pub(crate) struct Report {
     /// `[unattended] i_take_full_responsibility` is on (D-055); shown only then.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub(crate) full_responsibility: bool,
+    /// Every CLI that can work here runs only confined, so none can be Chef (#704).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) no_chef: bool,
     pub(crate) healthy: bool,
+}
+
+/// Whether the CLIs that can work here all run only confined (Cursor CLI, D-102), so
+/// the first request would find no Chef (#704). Without any usable CLI, other words
+/// say what is missing.
+pub(crate) fn no_chef(runtimes: &[RuntimeStatus], acp: &[AcpAgent], probed: bool) -> bool {
+    let confined: Vec<bool> = runtimes
+        .iter()
+        .filter(|r| r.usable())
+        .map(|r| r.confined_only)
+        .chain(
+            acp.iter()
+                .filter(|a| a.signed_in || (!probed && a.problem.is_none()))
+                .map(|a| a.confined_only),
+        )
+        .collect();
+    !confined.is_empty() && confined.iter().all(|c| *c)
 }
 
 /// What `doctor` says of an agent that decides its own edits (D-102, D-107).
 const CONFINED_ONLY: &str = "decides its own permissions: runs only confined, never as Chef";
+
+/// Why nothing can run when every CLI here runs only confined (#704).
+pub(crate) const NO_CHEF: &str = "OpenChef cannot run yet: every CLI found here decides its own \
+permissions and runs only confined, so none can be Chef. Install and log in to one of claude, \
+codex, agy or opencode too.";
 
 /// How long each step of an ACP agent's handshake may take in `doctor`.
 const ACP_PROBE_WAIT: Duration = Duration::from_secs(10);
@@ -167,8 +192,16 @@ pub(crate) fn report(deps: &Deps, paths: &Paths) -> Report {
         },
     };
     let runtimes = deps.detector.detect();
-    let healthy =
-        runtimes.iter().any(RuntimeStatus::usable) && config.status != ConfigStatus::Invalid;
+    let acp_agents = acp_agents(deps);
+    // An ACP agent `init` would set up counts as one usable CLI (#704); unprobed, being
+    // found is all `init` knows either.
+    let acp_usable = acp_agents
+        .iter()
+        .any(|a| a.signed_in || (!deps.probe_acp && a.problem.is_none()));
+    let no_chef = no_chef(&runtimes, &acp_agents, deps.probe_acp);
+    let healthy = (runtimes.iter().any(RuntimeStatus::usable) || acp_usable)
+        && !no_chef
+        && config.status != ConfigStatus::Invalid;
     let daemon = daemon_probes(paths);
     let mut sandbox = sandbox(deps);
     if sandbox.available
@@ -193,7 +226,7 @@ pub(crate) fn report(deps: &Deps, paths: &Paths) -> Report {
         paths: paths.clone(),
         config,
         runtimes,
-        acp_agents: acp_agents(deps),
+        acp_agents,
         sandbox,
         keep_awake: deps
             .awake
@@ -202,6 +235,7 @@ pub(crate) fn report(deps: &Deps, paths: &Paths) -> Report {
         probes: daemon.probes,
         probes_error: daemon.error,
         full_responsibility,
+        no_chef,
         healthy,
     }
 }
@@ -405,8 +439,15 @@ fn render(out: &mut dyn Write, r: &Report) -> anyhow::Result<()> {
     if r.full_responsibility {
         writeln!(out, "\n{}", openchef_config::FULL_RESPONSIBILITY_WARNING)?;
     }
+    verdict(out, r)
+}
+
+/// Why OpenChef cannot run yet, when it cannot.
+fn verdict(out: &mut dyn Write, r: &Report) -> anyhow::Result<()> {
     if !r.healthy {
-        if r.config.status == ConfigStatus::Invalid {
+        if r.no_chef {
+            writeln!(out, "\n{NO_CHEF}")?;
+        } else if r.config.status == ConfigStatus::Invalid {
             writeln!(
                 out,
                 "\nOpenChef cannot run yet: fix the configuration above."
@@ -496,8 +537,41 @@ mod tests {
             probes: Vec::new(),
             probes_error: None,
             full_responsibility: false,
+            no_chef: false,
             healthy: true,
         }
+    }
+
+    /// #704: with only Cursor CLI (it runs only confined) no CLI can be Chef, and
+    /// `doctor` says so instead of a healthy report.
+    #[test]
+    fn doctor_says_when_no_cli_can_be_chef() {
+        let cli = |runtime, confined_only| RuntimeStatus {
+            runtime,
+            binary: "x".into(),
+            found: true,
+            path: None,
+            version: Some("1".into()),
+            login: Login::LoggedIn,
+            login_detail: None,
+            problem: None,
+            confined_only,
+        };
+        let cursor = [cli(Runtime::Cursor, true)];
+        assert!(no_chef(&cursor, &[], true));
+        assert!(!no_chef(
+            &[cli(Runtime::Cursor, true), cli(Runtime::Codex, false)],
+            &[],
+            true
+        ));
+        assert!(!no_chef(&[], &[], true), "nothing usable says other words");
+        let dir = tempfile::tempdir().unwrap();
+        let mut r = report_in(dir.path());
+        (r.no_chef, r.healthy) = (true, false);
+        let mut out = Vec::new();
+        render(&mut out, &r).unwrap();
+        let shown = String::from_utf8(out).unwrap();
+        assert!(shown.contains("none can be Chef"), "{shown}");
     }
 
     /// D-055: `doctor` warns while the user has taken full responsibility, and says

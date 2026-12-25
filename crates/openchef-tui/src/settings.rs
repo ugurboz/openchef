@@ -67,7 +67,7 @@ fn shown(c: &ConfigWire, row: Row) -> (String, String) {
         }
         Row::Model => ("Chef's model".into(), "set in /model (enter)".into()),
         Row::AutoStart => (
-            "Chef starts work once you approve a plan".into(),
+            "Chef starts plans without asking you".into(),
             if c.auto_start { "on" } else { "off" }.into(),
         ),
         Row::Merge => ("Chef merges finished work".into(), {

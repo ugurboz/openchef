@@ -54,6 +54,8 @@ touches your logins: it runs the official CLIs you installed.
 
 **You need** `git` and at least one of these, installed and signed in: `claude`, `codex`,
 `agy`, `opencode`, `cursor-agent`, or another agent that speaks ACP (Qwen Code and others).
+`cursor-agent` alone is not enough: it decides its own permissions, so OpenChef runs it only
+confined and never as Chef.
 
 ```sh
 brew install ugurboz/tap/openchef

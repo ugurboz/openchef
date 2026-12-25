@@ -4,21 +4,21 @@ expression: "screen(&app, 100, 24)"
 ---
  ◉ OpenChef                            Chat    Agents    Work                            + New chat
                                                                 │ Active
-             ┌ /settings — saved in config.toml ──────────────────────────────────────┐
-             │                                                                        │
-             │  › claude: sessions at once                   2                        │
-             │    codex: sessions at once                    1                        │
-             │                                                                        │
-             │    Chef's model                               set in /model (enter)    │
-             │    Chef starts work once you approve a plan   off                      │
-  What should│    Chef merges finished work                  by itself                │
-             │    Chef's reserve                             20 %                     │
-             │    Workers ease off Chef's CLI below          40 % left                │
-           › │    Time to stop what Chef allows              2 s                      │
-           › │    New tasks run in                           normal mode              │
-             │                                                                        │
-  Earlier cha│    ↑↓ row · ←→ change · enter save · esc close                         │
-             └────────────────────────────────────────────────────────────────────────┘
+               ┌ /settings — saved in config.toml ──────────────────────────────────┐
+               │                                                                    │
+               │  › claude: sessions at once               2                        │
+               │    codex: sessions at once                1                        │
+               │                                                                    │
+               │    Chef's model                           set in /model (enter)    │
+               │    Chef starts plans without asking you   off                      │
+  What should w│    Chef merges finished work              by itself                │
+               │    Chef's reserve                         20 %                     │
+               │    Workers ease off Chef's CLI below      40 % left                │
+           › ad│    Time to stop what Chef allows          2 s                      │
+           › fi│    New tasks run in                       normal mode              │
+               │                                                                    │
+  Earlier chats│    ↑↓ row · ←→ change · enter save · esc close                     │
+               └────────────────────────────────────────────────────────────────────┘
                                                                 │
 
 ╭──────────────────────────────────────────────────────────────────────────────────────────────────╮

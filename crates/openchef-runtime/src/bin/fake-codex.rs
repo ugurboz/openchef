@@ -125,6 +125,8 @@ impl Fake {
                 self.reply(id, json!({"data": data, "nextCursor": null}));
             }
             "thread/backgroundTerminals/terminate" => self.reply(id, json!({"terminated": true})),
+            // Answers the interrupt but never ends the turn.
+            "turn/interrupt" if self.scenario == "deaf" => self.reply(id, json!({})),
             "turn/interrupt" => {
                 self.reply(id, json!({}));
                 let turn = m["params"]["turnId"].clone();
@@ -265,7 +267,7 @@ impl Fake {
                     self.notify("item/agentMessage/delta", json!({"threadId": thread, "turnId": turn, "itemId": "msg", "delta": i.to_string()}));
                 }
             }
-            // "hang", "slowstart": wait for turn/interrupt (handled in `handle`).
+            // "hang", "slowstart", "deaf": wait for turn/interrupt (handled in `handle`).
             _ => {}
         }
     }
@@ -312,5 +314,13 @@ fn main() {
         }
         let fake = Arc::clone(&fake);
         drop(thread::spawn(move || fake.handle(&m)));
+    }
+    #[cfg(unix)]
+    if fake.scenario == "stubborn" {
+        // An app-server that outlives stdin's end and SIGTERM: only SIGKILL stops it.
+        use std::os::unix::process::CommandExt as _;
+        let _ = std::process::Command::new("sh")
+            .args(["-c", "trap '' TERM; while :; do sleep 1; done"])
+            .exec();
     }
 }

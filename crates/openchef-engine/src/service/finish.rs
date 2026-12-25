@@ -66,13 +66,23 @@ impl Service {
             .step_commits(&base, &branch, id.as_str())
             .await
             .map_err(git)?;
-        let plan = squash_plan(&t, &steps, &commits, &branch, parts)?;
-        let tip = repo.squash(&base, &plan).await.map_err(git)?;
-        let message = format!("Merge OpenChef task {id}: {}", super::title(&t.prompt));
         let onto = match t.base_branch.take() {
             Some(b) if repo.branch_head(&b).await.is_some() => Some(b),
             Some(_) | None => repo.current_branch().await,
         };
+        // Merged before: only what a deferred turn added since is new, as one commit.
+        let at = onto.as_deref().unwrap_or("HEAD");
+        let before = repo
+            .merged_up_to(at, &base, id.as_str(), &branch)
+            .await
+            .map_err(git)?;
+        let (from, parts) = match before {
+            Some(last) => (last, &parts[parts.len().saturating_sub(1)..]),
+            None => (base, parts),
+        };
+        let plan = squash_plan(&t, &steps, &commits, &branch, parts)?;
+        let tip = repo.squash(&from, &plan).await.map_err(git)?;
+        let message = format!("Merge OpenChef task {id}: {}", super::title(&t.prompt));
         let merged = match &onto {
             Some(b) => repo.merge_onto(b, &tip, &message).await,
             None => repo.merge_squashed(&tip, &message).await,

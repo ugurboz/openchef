@@ -34,6 +34,9 @@ struct Recording {
     error: Option<String>,
     approvals: Vec<ApprovalRequest>,
     questions: Vec<Question>,
+    /// Decide nothing until the request is cancelled, then count it.
+    hold: bool,
+    cancelled: usize,
 }
 
 #[derive(Clone, Default)]
@@ -43,10 +46,18 @@ impl Approver for RecordingApprover {
     fn approve(
         &self,
         request: ApprovalRequest,
-        _: CancellationToken,
+        cancel: CancellationToken,
     ) -> BoxFuture<'static, Result<Decision, ApproverError>> {
         let mut r = self.0.lock().unwrap();
         r.approvals.push(request);
+        if r.hold {
+            let rec = Arc::clone(&self.0);
+            return Box::pin(async move {
+                cancel.cancelled().await;
+                rec.lock().unwrap().cancelled += 1;
+                Err(ApproverError("cancelled".into()))
+            });
+        }
         let out = match &r.error {
             Some(e) => Err(ApproverError(e.clone())),
             None => Ok(r.decision.clone().unwrap_or_else(Decision::allow)),
@@ -323,6 +334,32 @@ async fn approval_for_session_and_approver_error() {
     s.close().await.unwrap();
 }
 
+/// #704: a request still waiting when its turn is stopped ends with the turn, as in
+/// Claude's adapter, not when the session closes.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stopped_turn_ends_its_waiting_requests() {
+    let h = harness("approve");
+    h.approver.0.lock().unwrap().hold = true;
+    let mut s = h.open().await;
+    let mut rx = s
+        .turn(TurnInput::text("clean"), CancellationToken::new())
+        .await
+        .unwrap();
+    let asked = Instant::now() + Duration::from_secs(5);
+    while h.approver.0.lock().unwrap().approvals.is_empty() {
+        assert!(Instant::now() < asked, "never asked");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    s.interrupt().await.unwrap();
+    drain(&mut rx).await;
+    let ended = Instant::now() + Duration::from_secs(2);
+    while h.approver.0.lock().unwrap().cancelled == 0 {
+        assert!(Instant::now() < ended, "the request still waits");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    s.close().await.unwrap();
+}
+
 /// The file-change request carries the paths of the item started just before it.
 #[tokio::test(flavor = "multi_thread")]
 async fn file_change_approval_carries_item_paths() {
@@ -436,6 +473,35 @@ async fn context_timeout_interrupts_turn() {
         !h.requests("turn/interrupt").is_empty(),
         "turn/interrupt was not sent"
     );
+    s.close().await.unwrap();
+}
+
+/// #704: a turn Codex does not end after the deadline's interrupt ends the session, so
+/// the next turn does not start beside it in the same app-server.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_turn_codex_does_not_stop_closes_the_session() {
+    let h = harness("deaf");
+    let mut s = h.open().await;
+    let cancel = CancellationToken::new();
+    let mut rx = s.turn(TurnInput::text("x"), cancel.clone()).await.unwrap();
+    cancel.cancel();
+    assert_eq!(
+        failed(terminal(&drain(&mut rx).await)).kind,
+        FailureKind::Timeout
+    );
+    let next = s.turn(TurnInput::text("y"), CancellationToken::new()).await;
+    assert!(matches!(next, Err(Error::SessionClosed)), "{next:?}");
+    s.close().await.unwrap();
+
+    // An interrupted turn takes no message, even while Codex has not ended it.
+    let mut s = h.open().await;
+    let _rx = s
+        .turn(TurnInput::text("x"), CancellationToken::new())
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    s.interrupt().await.unwrap();
+    assert!(!s.add("more").await.unwrap(), "steered into a stopped turn");
     s.close().await.unwrap();
 }
 
@@ -580,6 +646,27 @@ async fn close_with_unread_events_does_not_block() {
 #[tokio::test(flavor = "multi_thread")]
 async fn close_kills_process() {
     let mut h = harness("ok");
+    let ids: Arc<Mutex<Vec<Identity>>> = Arc::default();
+    let hook: OnSpawn = {
+        let ids = Arc::clone(&ids);
+        Arc::new(move |id| {
+            ids.lock().unwrap().push(id);
+            Box::pin(async { Ok(()) })
+        })
+    };
+    h.spec.on_spawn = Some(hook);
+    let s = h.open().await;
+    let id = ids.lock().unwrap()[0];
+    s.close().await.unwrap();
+    assert!(!alive(&id).unwrap(), "app-server still alive after close");
+}
+
+/// #704: an app-server that ignores stdin's end and SIGTERM is killed and reaped by
+/// close, not left behind when an outer timeout cuts the escalation short.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn close_kills_a_stubborn_process() {
+    let mut h = harness("stubborn");
     let ids: Arc<Mutex<Vec<Identity>>> = Arc::default();
     let hook: OnSpawn = {
         let ids = Arc::clone(&ids);

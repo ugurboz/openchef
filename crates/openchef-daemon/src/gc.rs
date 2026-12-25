@@ -2,11 +2,12 @@
 //! old logs, go after `[retention] days`.
 
 use std::collections::{BTreeMap, HashMap};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use openchef_api::{GcKept, GcParams, GcResult, METHOD_GC_RUN};
+use openchef_core::TaskId;
 use openchef_engine::service::{Error as ServiceError, GcOptions, Service};
 use tokio_util::sync::CancellationToken;
 
@@ -21,6 +22,8 @@ struct Gc {
     days: u32,
     /// Chef's folder: its `raw*.jsonl` logs older than the window go too.
     chef_dir: PathBuf,
+    /// The sandbox's temp folders and caches.
+    sandbox: PathBuf,
 }
 
 impl Gc {
@@ -45,6 +48,7 @@ impl Gc {
             .collect();
         if self.days > 0 {
             self.chef_logs(dry_run, &mut removed, &mut kept);
+            sandbox_folders(&self.sandbox, &r.tasks, dry_run, &mut removed, &mut kept);
         }
         let rows = BTreeMap::from([
             ("turns".to_owned(), r.rows.turns),
@@ -52,6 +56,7 @@ impl Gc {
             ("messages".to_owned(), r.rows.messages),
             ("usage".to_owned(), r.rows.usage),
             ("spend".to_owned(), r.rows.spend),
+            ("quota_observations".to_owned(), r.rows.observations),
             ("chef_moves".to_owned(), r.rows.chef_moves),
         ]);
         Ok(GcResult {
@@ -78,7 +83,7 @@ impl Gc {
                 .ok()
                 .and_then(|at| SystemTime::now().duration_since(at).ok())
                 .is_some_and(|age| age > window);
-            let log = std::path::Path::new(&name)
+            let log = Path::new(&name)
                 .extension()
                 .is_some_and(|x| x.eq_ignore_ascii_case("jsonl"));
             if !(name.starts_with("raw") && log && old) {
@@ -115,6 +120,60 @@ impl Gc {
     }
 }
 
+/// What the pruned `tasks` kept in the sandbox's folder: their temp folder, and the
+/// cache a folder task has for itself. A repository's cache stays: its next task uses it.
+fn sandbox_folders(
+    sandbox: &Path,
+    tasks: &[TaskId],
+    dry_run: bool,
+    removed: &mut Vec<String>,
+    kept: &mut Vec<GcKept>,
+) {
+    for t in tasks {
+        for dir in [
+            sandbox.join("tmp").join(t.as_str()),
+            sandbox.join("cache").join(format!("folder-{t}")),
+        ] {
+            if !dir.is_dir() {
+                continue;
+            }
+            match if dry_run { Ok(()) } else { remove(&dir) } {
+                Ok(()) => removed.push(dir.display().to_string()),
+                Err(e) => kept.push(GcKept {
+                    task: t.to_string(),
+                    why: format!("remove {}: {e}", dir.display()),
+                }),
+            }
+        }
+    }
+}
+
+/// Removes `dir`. Go writes its module cache read-only: such folders are opened first.
+fn remove(dir: &Path) -> std::io::Result<()> {
+    match std::fs::remove_dir_all(dir) {
+        #[cfg(unix)]
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+            writable(dir)?;
+            std::fs::remove_dir_all(dir)
+        }
+        done => done,
+    }
+}
+
+/// Makes `dir` and the folders in it writable; links are not followed.
+#[cfg(unix)]
+fn writable(dir: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    for e in std::fs::read_dir(dir)? {
+        let e = e?;
+        if e.file_type()?.is_dir() {
+            writable(&e.path())?;
+        }
+    }
+    Ok(())
+}
+
 /// Notes a prune in the daemon log when it removed something or failed.
 fn log(got: &Result<GcResult, ServiceError>) {
     use std::io::Write as _;
@@ -143,6 +202,7 @@ pub(crate) fn start(
         service: service.clone(),
         days,
         chef_dir: paths.home.join(crate::policy::CHEF_DIR),
+        sandbox: paths.home.join("sandbox"),
     });
     Arc::clone(&gc).daily(service.stopping());
     gc_methods(gc)
@@ -166,4 +226,58 @@ fn gc_methods(gc: Arc<Gc>) -> HashMap<String, crate::Method> {
         }),
     );
     methods
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, reason = "tests")]
+
+    use openchef_core::TaskId;
+
+    use super::sandbox_folders;
+
+    /// A pruned task's sandbox folders go, a read-only one too; a repository's cache and
+    /// another task's folders stay, and a dry run only names them.
+    #[test]
+    fn a_pruned_tasks_sandbox_folders_go() {
+        let dir = tempfile::tempdir().unwrap();
+        let gone = TaskId::generate().unwrap();
+        let mine = [
+            dir.path().join("tmp").join(gone.as_str()),
+            dir.path().join("cache").join(format!("folder-{gone}")),
+        ];
+        let others = [
+            dir.path().join("tmp").join("k2"),
+            dir.path().join("cache").join("repo-1"),
+        ];
+        for d in mine.iter().chain(&others) {
+            let module = d.join("go").join("mod");
+            std::fs::create_dir_all(&module).unwrap();
+            std::fs::write(module.join("a.go"), "x").unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                let read_only = std::fs::Permissions::from_mode(0o500);
+                std::fs::set_permissions(&module, read_only).unwrap();
+            }
+        }
+        for dry_run in [true, false] {
+            let (mut removed, mut kept) = (Vec::new(), Vec::new());
+            sandbox_folders(
+                dir.path(),
+                std::slice::from_ref(&gone),
+                dry_run,
+                &mut removed,
+                &mut kept,
+            );
+            assert_eq!(removed, mine.clone().map(|d| d.display().to_string()));
+            assert_eq!(kept, []);
+            assert!(mine.iter().all(|d| d.exists() == dry_run));
+        }
+        assert!(others.iter().all(|d| d.exists()));
+        #[cfg(unix)]
+        for d in &others {
+            super::writable(d).unwrap();
+        }
+    }
 }

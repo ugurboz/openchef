@@ -33,6 +33,10 @@ use requests::parse;
 
 const CALL_TIMEOUT: Duration = Duration::from_secs(60);
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long Codex has to end a turn after it answered `turn/interrupt`.
+const SETTLE: Duration = Duration::from_secs(3);
+/// How long the app-server has after stdin's end, and again after SIGTERM.
+const CLOSE_GRACE: Duration = Duration::from_secs(2);
 /// Ended turns whose ids are remembered; late notifications come from the last few.
 const ENDED_KEPT: usize = 8;
 pub(crate) const ASK_USER_TOOL: &str = "ask_user";
@@ -73,7 +77,6 @@ pub(crate) enum Internal {
     Request {
         method: String,
         params: Value,
-        cancel: CancellationToken,
         reply: oneshot::Sender<Result<Value, RpcError>>,
     },
 }
@@ -88,6 +91,8 @@ pub(crate) struct TurnState {
     final_text: String,
     usage_base: Option<TokenBreakdown>,
     usage_last: TokenBreakdown,
+    /// The prompt of the turn's latest model call.
+    context: Option<u64>,
     denials: u32,
     last_error: Option<TurnError>,
     /// Why OpenChef stopped the turn; wins over Codex's generic "interrupted", which
@@ -100,6 +105,9 @@ pub(crate) struct TurnState {
     /// leaves them.
     kept: HashSet<String>,
     done: CancellationToken,
+    /// Ends the turn's approvals and questions: cancelled when the turn is stopped or
+    /// ends, and with the process (a child of its token), as Claude's are (#704).
+    perms: CancellationToken,
 }
 
 impl TurnState {
@@ -459,6 +467,7 @@ impl Actor {
                     let mut f = Failure::new(FailureKind::Timeout, "turn deadline reached");
                     f.usage = usage;
                     self.end_turn(EventBody::TurnFailed(f));
+                    self.abandon();
                 }
             }
             Internal::Denied { turn } => {
@@ -469,9 +478,8 @@ impl Actor {
             Internal::Request {
                 method,
                 params,
-                cancel,
                 reply,
-            } => self.on_request(&method, &params, cancel, reply),
+            } => self.on_request(&method, &params, reply),
         }
     }
 
@@ -490,12 +498,14 @@ impl Actor {
             final_text: String::new(),
             usage_base: None,
             usage_last: TokenBreakdown::default(),
+            context: None,
             denials: 0,
             last_error: None,
             stop: None,
             early: Vec::new(),
             kept: HashSet::new(),
             done: CancellationToken::new(),
+            perms: CancellationToken::new(),
         });
         rx
     }

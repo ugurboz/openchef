@@ -211,6 +211,9 @@ impl Run<'_> {
                 Err(e) if e.stopped() => return Err(e),
                 Err(Error::Shutdown) => return Err(Error::Shutdown),
                 Err(e) => {
+                    // A cancel ends the attempts under the workers, whose next write then
+                    // fails: the task stopped, not this step.
+                    self.ensure_active().await?;
                     let reason = format!("step {}: {e}", self.steps[i].index);
                     self.stopped(
                         i,

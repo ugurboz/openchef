@@ -71,10 +71,14 @@ impl Inner {
         if let Some(into) = merged_into(t, t.branch.as_deref()?).await {
             return Some((into, None));
         }
+        // Work a deferred turn added after that task began is not in its change.
+        let repo = Repo::open(&t.repo_root).await.ok()?;
+        let tip = repo.committed_at(t.branch.as_deref()?).await.unwrap_or(0);
         // That task's merge can conflict as well, and so on.
         let mut left = self.store.combined_by(&t.id).await.ok()?;
         while let Some(by) = left.pop() {
             if let Some(branch) = by.branch.as_deref()
+                && tip <= by.created_at.unix_timestamp()
                 && let Some(into) = merged_into(&by, branch).await
             {
                 return Some((into, Some(by.id)));
@@ -208,9 +212,19 @@ impl Inner {
                 folder.display()
             )));
         }
+        let admission = self.folder_for(id, &folder).await?;
+        Ok((Located::Folder(folder), Some(admission)))
+    }
+
+    /// Claims `folder` for task `id`, unless another task works in it or around it.
+    pub(super) async fn folder_for(
+        &self,
+        id: &TaskId,
+        folder: &Path,
+    ) -> Result<Admission<'_>, Error> {
         // Claimed before the store is read: a request that claims after another's row
         // is written sees that row, one that claims before it sees the claim.
-        let admission = self.admit(id, &folder)?;
+        let admission = self.admit(id, folder)?;
         let active = self
             .store
             .tasks(TaskFilter {
@@ -219,12 +233,13 @@ impl Inner {
             })
             .await?;
         if let Some(t) = active.iter().find(|t| {
-            t.workspace != Workspace::Git
-                && (t.repo_root.starts_with(&folder) || folder.starts_with(&t.repo_root))
+            t.id != *id
+                && t.workspace != Workspace::Git
+                && (t.repo_root.starts_with(folder) || folder.starts_with(&t.repo_root))
         }) {
             return Err(folder_busy(&t.id, &t.repo_root));
         }
-        Ok((Located::Folder(folder), Some(admission)))
+        Ok(admission)
     }
 
     /// Claims `folder` for request `id`, unless another request being admitted works in
@@ -500,7 +515,7 @@ pub(super) async fn merged_into(t: &Task, branch: &str) -> Option<String> {
     }
     for at in places {
         let squashed = match t.base_commit.as_deref() {
-            Some(base) => repo.holds_task(&at, base, t.id.as_str()).await,
+            Some(base) => repo.holds_task(&at, base, t.id.as_str(), branch).await,
             None => Ok(false),
         };
         if repo.contains(&at, branch).await.unwrap_or(false) || squashed.unwrap_or(false) {

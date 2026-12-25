@@ -97,6 +97,7 @@ impl Actor {
                     let u = p.token_usage;
                     t.usage_base.get_or_insert(u.total.minus(u.last));
                     t.usage_last = u.total;
+                    t.context = Some(u.last.prompt());
                 }
             }
             "error" => {
@@ -160,7 +161,7 @@ impl Actor {
                     denials: t.denials,
                     models: Vec::new(),
                     duration,
-                    context_tokens: None,
+                    context_tokens: t.context,
                 })
             }
             "interrupted" => {
