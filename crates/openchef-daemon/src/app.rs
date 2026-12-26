@@ -268,11 +268,12 @@ fn acp_commands(cfg: &Config) -> Arc<std::collections::BTreeMap<String, std::pat
 }
 
 /// The router over `cfg`'s agents, told which CLI `cursor-agent` is here (D-107).
-fn router(cfg: &Config, quota: &Quota) -> Arc<QuotaRouter> {
+fn router(cfg: &Config, quota: &Quota, failures: crate::clis::Failures) -> Arc<QuotaRouter> {
     let cursor = std::path::Path::new(crate::sandbox::CURSOR);
     Arc::new(
         QuotaRouter::new(cfg, Arc::new(quota.clone()))
-            .with_cursor_cli(openchef_runtime::cursor::is_cursor_cli(cursor)),
+            .with_cursor_cli(openchef_runtime::cursor::is_cursor_cli(cursor))
+            .with_failures(failures),
     )
 }
 
@@ -433,7 +434,8 @@ fn build(
     let runtimes = runtimes(version, cfg);
     let chef_runtimes = runtimes.clone();
 
-    let router = router(cfg, quota);
+    let failures = crate::clis::Failures::default();
+    let router = router(cfg, quota, failures.clone());
     let policies = Policies::new(paths)?;
     let classes = unattended_classes(&cfg.unattended)?;
     let queue = LateQueue::default();
@@ -492,7 +494,6 @@ fn build(
         let q = quota.clone();
         Arc::new(move |pool: &str, until: Option<OffsetDateTime>| q.exhausted(pool, until))
     });
-    let failures = crate::clis::Failures::default();
     let service = Service::new(Deps {
         engine,
         event_dir: paths.sessions.clone(),
