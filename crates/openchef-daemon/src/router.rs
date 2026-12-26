@@ -69,6 +69,9 @@ pub(crate) struct QuotaRouter {
     running: Mutex<HashMap<i64, (TaskId, String)>>,
     /// `cursor-agent` is Cursor CLI here, which never asks before it edits (D-107).
     cursor_cli: bool,
+    /// The turns the CLIs' accounts refused, and each agent's CLI.
+    failures: crate::clis::Failures,
+    cli_of: std::collections::BTreeMap<String, String>,
 }
 
 /// How long a step waits before routing again when every pool it may use is full.
@@ -104,7 +107,15 @@ impl QuotaRouter {
             chef_runtime: Mutex::new(None),
             running: Mutex::new(HashMap::new()),
             cursor_cli: false,
+            failures: crate::clis::Failures::default(),
+            cli_of: crate::clis::cli_of(cfg),
         }
+    }
+
+    /// The same router, which passes over the agents `failures` speaks of.
+    pub(crate) fn with_failures(mut self, failures: crate::clis::Failures) -> Self {
+        self.failures = failures;
+        self
     }
 
     /// The same router where `cursor-agent` is Cursor CLI or not. It is told what is
@@ -935,13 +946,11 @@ impl QuotaRouter {
                 // D-097: a CLI Chef or the user chose takes any of its agents' tiers.
                 any_tier: runtime.is_some(),
             };
-            let decided = {
-                let mut counters = self.counters.lock().unwrap_or_else(PoisonError::into_inner);
-                choose(req, &cands, &mut counters)
-            };
-            decided
-                .map_err(|e| no_agent(e.to_string(), &refused, quota_bound(&cands)))?
-                .agent
+            self.choose(req, &cands, &self.counters, |a| {
+                self.with_task_model(task, a.clone()).model
+            })
+            .map_err(|e| no_agent(e.to_string(), &refused, quota_bound(&cands)))?
+            .agent
         };
         let Some(a) = self.agents.iter().find(|a| a.name == pick) else {
             return Err(no_agent(
@@ -951,6 +960,29 @@ impl QuotaRouter {
             ));
         };
         Ok(self.with_task_model(task, self.effort(a, importance, &view, now)))
+    }
+
+    /// [`choose`], first among the agents whose account did not just refuse a turn of the
+    /// model they would run: it would refuse the next one too, and a review lost its
+    /// turn to each. When nobody else can work they are tried again.
+    fn choose(
+        &self,
+        req: Request,
+        cands: &[Candidate],
+        counters: &Mutex<Counters>,
+        model: impl Fn(&Agent) -> Option<String>,
+    ) -> Result<openchef_router::Decision, openchef_router::NoCandidate> {
+        let now = self.quota.now();
+        let refused = |c: &Candidate| {
+            let agent = self.agents.iter().find(|a| a.name == c.agent);
+            let cli = self.cli_of.get(&c.agent);
+            agent
+                .zip(cli)
+                .is_some_and(|(a, cli)| self.failures.refuses(cli, model(a).as_deref(), now))
+        };
+        let working: Vec<Candidate> = cands.iter().filter(|c| !refused(c)).cloned().collect();
+        let mut counters = counters.lock().unwrap_or_else(PoisonError::into_inner);
+        choose(req, &working, &mut counters).or_else(|_| choose(req, cands, &mut counters))
     }
 
     /// Whether Chef's pick for `task` only waits for a free session, which comes soon
@@ -1109,14 +1141,9 @@ impl Router for QuotaRouter {
             importance,
             any_tier: false,
         };
-        let decided = {
-            let mut counters = self
-                .review_counters
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            choose(req, &cands, &mut counters)
-        };
-        let pick = decided
+        let model = |a: &Agent| self.user_model(a).or_else(|| a.model.clone());
+        let pick = self
+            .choose(req, &cands, &self.review_counters, model)
             .map_err(|e| {
                 no_agent(
                     format!("no agent outside {avoid}: {e}"),
@@ -1135,7 +1162,7 @@ impl Router for QuotaRouter {
         // The user's own `/model` pin holds for reviewers too; Chef's pick for the task
         // is about the work, not its review.
         let a = self.effort(a, importance, &view, now);
-        let model = self.user_model(&a).or_else(|| a.model.clone());
+        let model = model(&a);
         Ok(Agent { model, ..a })
     }
 }
@@ -1798,6 +1825,38 @@ mod tests {
             )
             .expect_err("nobody is left");
         assert!(!none.quota, "no candidate at all is not a quota refusal");
+    }
+
+    /// An agent whose account refused a turn waits half an hour while another can work:
+    /// in a long trial every review it was given was lost. Alone it is tried again.
+    #[test]
+    fn an_agent_its_account_refuses_is_passed_over() {
+        use openchef_runtime::FailureKind::{Auth, NotInPlan};
+        let q = Arc::new(FakeQuota::default());
+        q.set("claude-max", 0.1, H4);
+        q.set("chatgpt", 0.9, H4);
+        let failures = crate::clis::Failures::default();
+        let r = QuotaRouter::new(
+            &config(Strategy::Auto),
+            Arc::clone(&q) as Arc<dyn QuotaSource>,
+        )
+        .with_failures(failures.clone());
+        let (task, step) = work(Importance::High, None);
+        let names = || {
+            let work = r.route(&task, &step, &[]);
+            let review = r.route_independent(&task, &step, &openchef_engine::Avoid::default());
+            [work, review].map(|a| a.unwrap_or_else(|e| panic!("{e}")).name)
+        };
+        assert_eq!(names(), ["opus", "opus"], "it has the most headroom");
+        failures.failed("claude", Some("fable"), NotInPlan, "no", NOW);
+        assert_eq!(names(), ["opus", "opus"], "it would run another model");
+        failures.failed("claude", None, NotInPlan, "no", NOW);
+        assert_eq!(names(), ["gpt", "gpt"]);
+        failures.failed("codex", None, Auth, "signed out", NOW);
+        assert_eq!(names(), ["opus", "opus"], "nobody works: as before");
+        failures.worked("codex", None);
+        failures.failed("claude", None, NotInPlan, "no", NOW - time::Duration::HOUR);
+        assert_eq!(names(), ["opus", "opus"], "the plan may be another one now");
     }
 
     /// An `auto` pool in yellow or red lowers the debate it pays for (§7.5, D-040).
