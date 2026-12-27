@@ -8,6 +8,10 @@ use openchef_procs::Spec;
 
 use crate::{Error, HELPER_COMMAND, Policy};
 
+/// The helper's flag for the run that only opens the policy's paths (Windows, #717).
+#[cfg(windows)]
+pub(crate) const PREPARE: &str = "--prepare";
+
 /// `spec` rewritten to run through `helper` with `policy`.
 pub(crate) fn spec(policy: &Policy, spec: Spec, helper: &Path) -> Result<Spec, Error> {
     let json = serde_json::to_string(policy).map_err(|e| Error::Policy(e.to_string()))?;
