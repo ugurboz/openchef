@@ -798,6 +798,8 @@ fn a_brace_expansion_is_known_only_at_run_time() {
         "git diff stash@{0} -- a.rs",
         "grep -n '{a,b}' x.rs",
         "grep -n \"{a,b}\" x.rs",
+        // On Windows a word that starts with `\` is a path from the root of the drive.
+        #[cfg(not(windows))]
         "grep -n \\{a,b\\} x.rs",
         "grep -n = x.rs",
         "test a = b",

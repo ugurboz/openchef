@@ -1420,6 +1420,12 @@ mod tests {
             "rg 'x\" --pre=evil \"y' src",
             "rg -g '' -e --pre=evil src",
             "rg 'a b\\' c 'd e'",
+            // An unquoted `.` ends a parameter: the rest is a word of its own.
+            "rg -m1./../secret.txt x",
+            "rg -m1/../secret.txt x",
+            "rg -m1./../secret.txt\"\" x",
+            "rg a,-m1./../secret.txt",
+            "Get-Content -Path./../secret.txt",
             // `cat` and `ls` are cmdlets there: they expand wildcards and read `env:`.
             "cat env:TOKEN",
             "ls env:",
@@ -1435,6 +1441,8 @@ mod tests {
             "echo ''",
             "rg -n 'def add' src",
             "rg '-n' foo src",
+            "rg '-m1.5' src",
+            "rg --glob=a.rs foo src",
             "cat a.txt, b.txt",
             "ls -la src",
             "Select-String -Path a.txt, b.txt -Pattern x",

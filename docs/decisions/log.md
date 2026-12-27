@@ -3497,6 +3497,8 @@ where they name Go packages or types, read the matching crate (`internal/<x>` â†
   - `rg 'x" --pre=evil "y'` reaches `rg` with the option `--pre=evil`: 5.1 does not escape
     a `"` inside a word. It also drops empty words, and a word with white space that ends
     in `\` swallows the next one.
+  - An unquoted `.` ends a parameter: `rg -m1./../x y` reaches `rg` as `-m1` and `./../x`,
+    and `Get-Content -Path./../x` reads the file. `--long` options stay whole.
 - **Consequences:** a cmdlet's quoted value that starts with `-` asks (`-Pattern '-foo'`),
   except the `-Value` of `Set-Content`. A text given to `Set-Content` without `-Value` is
   checked as a path too, so one that looks like a path outside asks.

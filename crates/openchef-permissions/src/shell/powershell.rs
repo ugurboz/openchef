@@ -167,11 +167,18 @@ fn tokens(script: &str) -> Option<Vec<Token>> {
             '`' | '@' | '<' | '>' | '[' | ']' | '#' | '%' | '(' | '{' => return None,
             // PowerShell also separates words at other white space, such as U+00A0.
             c if smart(c) || c.is_whitespace() || c.is_control() => return None,
+            // A parameter ends at an unquoted `.`: `-m1./../x` is `-m1` and `./../x`.
+            '.' if word.as_ref().is_some_and(|w| parameter(&w.text)) => return None,
             c => begin(&mut word, &mut in_array).text.push(c),
         }
     }
     flush(&mut word, &mut out);
     Some(out)
+}
+
+/// Whether PowerShell reads a word that starts like `w` as a parameter: `--long` is not one.
+fn parameter(w: &str) -> bool {
+    w.starts_with('-') && !w.starts_with("--")
 }
 
 /// PowerShell reads typographic quotes as quotes and dashes as `-`.
