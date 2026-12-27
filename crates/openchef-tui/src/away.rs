@@ -12,6 +12,8 @@ use crate::app::{App, Cmd, Modal};
 /// The box's choices: "Yes" (turn it off) then "No".
 const YES: usize = 0;
 const NO: usize = 1;
+/// Quiet for this long after turning away on, a message means the user is back.
+const GONE: time::Duration = time::Duration::minutes(5);
 
 impl App {
     /// The switch as read; turning on again (here or from Chef) asks again later.
@@ -23,6 +25,8 @@ impl App {
                 self.modal = None;
                 self.modal_opened = None;
             }
+        } else if self.away.is_some_and(|before| !before.on) {
+            self.away_here = self.now;
         }
         self.away = Some(w);
         Vec::new()
@@ -51,9 +55,15 @@ impl App {
         self.away.is_some_and(|w| w.on && w.sandbox)
     }
 
-    /// After a message to Chef: the first one while away asks whether to turn it off.
+    /// After a message to Chef: the first one while away asks whether to turn it off,
+    /// but not one of a user who has not left yet (#704).
     pub(crate) fn ask_away(&mut self) {
         let away = self.away.is_some_and(|w| w.on);
+        let here = self.away_here.zip(self.now);
+        if here.is_some_and(|(last, now)| now - last < GONE) {
+            self.away_here = self.now;
+            return;
+        }
         if away && !self.away_asked && self.modal.is_none() {
             self.away_asked = true;
             self.modal = Some(Modal::Away { choice: NO });

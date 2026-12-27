@@ -1644,6 +1644,39 @@ fn a_message_while_away_asks_to_turn_it_off() {
     assert!(app.modal.is_none(), "Chef turned it off: nothing to ask");
 }
 
+/// #704: whoever just turned away on and goes on writing has not come back: the box comes
+/// with the first message after a quiet time. A TUI opened while away asks at once.
+#[test]
+fn away_turned_on_a_moment_ago_is_not_questioned() {
+    use openchef_api::AwayWire;
+    let set = |on| Msg::Away(AwayWire { on, sandbox: false });
+    let at = |app: &mut App, minute: u8| {
+        app.now = Some(
+            time::macros::datetime!(2026-12-28 10:00 UTC)
+                .replace_minute(minute)
+                .unwrap(),
+        );
+    };
+    let mut app = connected();
+    app.update(set(false));
+    at(&mut app, 0);
+    app.update(set(true));
+    for minute in [1, 5, 9] {
+        at(&mut app, minute);
+        typed(&mut app, "one more thing");
+        assert!(app.modal.is_none(), "still here at {minute}");
+    }
+    at(&mut app, 20);
+    typed(&mut app, "how did it go?");
+    assert!(app.modal.is_some(), "back after a quiet time");
+
+    let mut opened = connected();
+    at(&mut opened, 0);
+    opened.update(set(true));
+    typed(&mut opened, "I am back");
+    assert!(opened.modal.is_some(), "away was on before this TUI");
+}
+
 /// A finished task the user started stays in view with its events, instead of an
 /// empty "no agent is running" (found in a real terminal).
 #[test]
@@ -5200,7 +5233,8 @@ fn a_setting_command_without_a_value_opens_the_panel_on_its_row() {
     assert_eq!(openchef_tui::quick::ROWS[row].label_text(), "Importance");
 }
 
-/// 2026-12-18: the home screen offers earlier chats to click, not commands to learn.
+/// 2026-12-18: the home screen offers earlier chats to click, not commands to learn; a
+/// folder without any offers none (#704).
 #[test]
 fn the_home_screen_opens_earlier_chats() {
     let mut app = connected();
@@ -5208,7 +5242,9 @@ fn the_home_screen_opens_earlier_chats() {
     app.tasks.clear();
     let shown = screen(&app, 120, 30);
     assert!(!shown.contains("/layout tabs"), "{shown}");
-    let (column, row) = spot(&app, "Earlier chats");
+    assert!(!shown.contains("chats"), "none to open: {shown}");
+    app.earlier = vec![conversation(4, "add a dark mode")];
+    let (column, row) = spot(&app, "All chats");
     let cmds = app.update(Msg::Click(column + 1, row));
     assert!(app.modal.is_some() || !cmds.is_empty(), "{shown}");
 }

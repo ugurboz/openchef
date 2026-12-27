@@ -1444,6 +1444,19 @@ fn a_remembered_edit_stays_in_the_project() {
     assert_eq!(asked(Scope::Anywhere, &outside, &outside), Decision::Allow);
 }
 
+/// A loop has no name a rule could hold: "don't ask again" offers the commands in it, and
+/// nothing when none of those asks (#704).
+#[test]
+fn a_loop_is_not_remembered_by_a_made_up_name() {
+    let e = evaluator(policy(PermissionMode::Manual, &[], &[], &[]));
+    let rules = |c: &str| openchef_permissions::remember::rules_for(&bash(c), &e);
+    assert_eq!(
+        rules("for f in a b; do npm test; done 2>&1"),
+        ["Bash(npm test:*)"]
+    );
+    assert!(rules("for f in a b; do echo hi; done > out.txt").is_empty());
+}
+
 /// Codex names the folder a command runs in: its paths are read from there.
 #[test]
 fn a_command_started_elsewhere_is_judged_there() {

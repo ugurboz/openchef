@@ -11,13 +11,13 @@ expression: "screen(&app, 100, 24)"
                │                                                                    │
                │    Chef's model                           set in /model (enter)    │
                │    Chef starts plans without asking you   off                      │
-  What should w│    Chef merges finished work              by itself                │
+               │    Chef merges finished work              by itself                │
                │    Chef's reserve                         20 %                     │
                │    Workers ease off Chef's CLI below      40 % left                │
-           › ad│    Time to stop what Chef allows          2 s                      │
-           › fi│    New tasks run in                       normal mode              │
+               │    Time to stop what Chef allows          2 s                      │
+               │    New tasks run in                       normal mode              │
                │                                                                    │
-  Earlier chats│    ↑↓ row · ←→ change · enter save · esc close                     │
+               │    ↑↓ row · ←→ change · enter save · esc close                     │
                └────────────────────────────────────────────────────────────────────┘
                                                                 │
 
