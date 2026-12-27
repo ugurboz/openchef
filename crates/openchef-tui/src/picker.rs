@@ -164,6 +164,7 @@ impl App {
                 | Modal::Resume { .. }
                 | Modal::Projects { .. }
                 | Modal::Settings { .. }
+                | Modal::Memory { .. }
                 | Modal::Sandbox { .. }
                 | Modal::Away { .. }
                 | Modal::Menu { .. }

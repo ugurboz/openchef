@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use openchef_config::{Billing, Config, Phase, Strategy};
+use openchef_core::memory::classify_work;
 use openchef_core::{Importance, Step, Task, TaskId};
 use openchef_engine::{Agent, Avoid, NoAgent, Router};
 use openchef_quota::{Admission, Health, admit, headroom};
@@ -15,6 +16,7 @@ use openchef_router::{Candidate, Counters, EffortInput, Request, choose, resolve
 use time::OffsetDateTime;
 
 use crate::app::agents;
+use crate::memory::Tracks;
 use crate::quota::{Quota, View};
 
 /// Green headroom of at least 40 % that resets within this long would go unused, so
@@ -72,6 +74,9 @@ pub(crate) struct QuotaRouter {
     /// The turns the CLIs' accounts refused, and each agent's CLI.
     failures: crate::clis::Failures,
     cli_of: std::collections::BTreeMap<String, String>,
+    /// How the agents did so far (#334). A small leaf value, never held across `.await`
+    /// (D-030).
+    tracks: Mutex<Arc<Tracks>>,
 }
 
 /// How long a step waits before routing again when every pool it may use is full.
@@ -111,7 +116,18 @@ impl QuotaRouter {
             cursor_cli: false,
             failures: crate::clis::Failures::default(),
             cli_of: crate::clis::cli_of(cfg),
+            tracks: Mutex::default(),
         }
+    }
+
+    /// The agents' track record as last read from the store.
+    pub(crate) fn tracks(&self) -> Arc<Tracks> {
+        Arc::clone(&self.tracks.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// Replaces the agents' track record.
+    pub(crate) fn set_tracks(&self, tracks: Tracks) {
+        *self.tracks.lock().unwrap_or_else(PoisonError::into_inner) = Arc::new(tracks);
     }
 
     /// The same router, which passes over the agents `failures` speaks of.
@@ -744,6 +760,7 @@ impl QuotaRouter {
             weight: phase
                 .and_then(|p| p.weights.get(&a.name).copied())
                 .unwrap_or(0),
+            track: 1.0,
         };
         // A full pool frees a slot when an attempt ends; route again shortly.
         // shortcut: counts come from attempt events, so two steps routed in the same
@@ -872,6 +889,11 @@ impl QuotaRouter {
         let mut cands = Vec::new();
         let mut refused = Vec::new();
         let models = self.models();
+        let record = self
+            .config()
+            .memory
+            .enabled
+            .then(|| (self.tracks(), classify_work(&step.title, &step.files)));
         // Chef's model keeps the step on its CLI (D-092, #484); the `/model` matrix then
         // picks the agent there.
         let runtime = runtime.or_else(|| {
@@ -905,6 +927,9 @@ impl QuotaRouter {
                 continue;
             }
             let (mut c, r) = self.candidate(a, &view, now, exclude, false);
+            if let Some((tracks, work)) = &record {
+                c.track = tracks.factor(&a.name, *work);
+            }
             refused.extend(r);
             if !c.excluded
                 && let Some(home) = self.kept_home(task, a)
@@ -1301,6 +1326,7 @@ mod tests {
             chef: openchef_config::Chef::default(),
             sandbox: openchef_config::Sandbox::default(),
             retention: openchef_config::Retention::default(),
+            memory: openchef_config::Memory::default(),
             clis_off: std::collections::BTreeSet::new(),
         }
     }

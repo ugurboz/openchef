@@ -420,6 +420,12 @@ fn office_tools() -> Vec<serde_json::Value> {
             &["path", "reason"],
         ),
         tool(
+            "remember",
+            "Keep what will help later work in a project: how it builds or is tested, a trap you met, how the user wants things done there. One or two sentences of fact, no secrets, nothing the repository already says. You and the planners read it later. task: when a finished task taught it; it replaces the note OpenChef wrote for that task. Else give the conversation, whose project it is about.",
+            json!({ "text": { "type": "string" }, "conversation": { "type": "integer" }, "task": { "type": "string" } }),
+            &["text"],
+        ),
+        tool(
             "merge_task",
             "Merge a done task into the user's branch and tell the user with say. Needs consent like approve_plan only when merge = ask or the task was started with ask_first. Open blocker or major review findings refuse the merge; when the user wants it in as it is, set as_is with their consent (always needed then). A conflict starts a task that resolves it. The user's branch gets clean commits, never the step commits: omit commits for one commit named after the task (most tasks); after a change_request give one whose message says what was built in the end; for a large task give 2-3 commits, each holding the steps up to through_step with a message (subject line, optional body) saying what it does. No Co-Authored-By or other credit for a model unless the user or the project asks for one.",
             json!({

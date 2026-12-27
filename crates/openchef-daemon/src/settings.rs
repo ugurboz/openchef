@@ -203,6 +203,25 @@ fn persist(path: &std::path::Path, models: &Models) -> Result<(), RpcError> {
     replace(path, &updated)
 }
 
+/// Writes one `key = value` in `[table]` of `config.toml` under [`WRITING`], keeping
+/// every other line as the user wrote it. Refuses to write when the result is not a
+/// valid [`Config`].
+pub(crate) fn save_value(
+    path: &std::path::Path,
+    table: &str,
+    key: &str,
+    value: &toml::Value,
+) -> Result<(), RpcError> {
+    let _writing = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
+    let text = std::fs::read_to_string(path)
+        .map_err(|e| RpcError::server(format!("read {}: {e}", path.display())))?;
+    let updated = openchef_config::with_value(&text, table, key, value)
+        .map_err(|e| RpcError::server(format!("refusing to write: {e}")))?;
+    // Checked before it replaces the file: a broken config would stop the next start.
+    Config::parse(&updated).map_err(|e| RpcError::server(format!("refusing to write: {e}")))?;
+    replace(path, &updated)
+}
+
 /// Puts `models` in force, and first into the file at `save` when one is given. The
 /// configuration in force follows the file, so a later `config/reload` sees only what
 /// changed since.
@@ -390,6 +409,7 @@ fn live_config(in_force: &Config, file: &Config) -> Config {
     };
     next.models = file.models.clone();
     next.sandbox = file.sandbox;
+    next.memory = file.memory;
     // A CLI only the file knows has no agent here until a restart.
     next.clis_off.clone_from(&file.clis_off);
     next

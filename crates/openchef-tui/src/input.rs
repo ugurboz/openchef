@@ -213,6 +213,8 @@ pub enum Command {
     Resume,
     /// `/settings`: the office's values in `config.toml` (R7.O6).
     Settings,
+    /// `/memory`: what Chef learned, and its switch (#334).
+    Memory,
     /// `/sandbox`: normal or sandbox mode for new tasks, with a confirmation (D-067).
     Sandbox,
     /// `/quick`: the often-changed settings in one panel, as `ctrl+s` (#383).
@@ -297,6 +299,7 @@ pub const COMMANDS: &[(&str, &str, &str)] = &[
     ),
     ("/model", "", "model and effort per profile and CLI"),
     ("/settings", "", "session limits and how Chef works"),
+    ("/memory", "", "what Chef learned; on or off, forget"),
     ("/sandbox", "", "switch between normal and sandbox mode"),
     (
         "/quick",
@@ -412,6 +415,7 @@ pub fn parse(line: &str) -> Result<Command, String> {
         "new" => Ok(Command::New),
         "resume" => Ok(Command::Resume),
         "settings" => Ok(Command::Settings),
+        "memory" => Ok(Command::Memory),
         "sandbox" => Ok(Command::Sandbox),
         "quick" => Ok(Command::Quick),
         "away" => match arg {
@@ -572,7 +576,7 @@ mod tests {
         assert_eq!(parse("/exit"), Ok(Command::Quit));
         assert_eq!(parse("/report"), Ok(Command::Report));
         let names: Vec<&str> = completions("/m").iter().map(|c| c.0).collect();
-        assert_eq!(names, ["/mode", "/model", "/merge"]);
+        assert_eq!(names, ["/mode", "/model", "/memory", "/merge"]);
         assert_eq!(completions("/mode t"), Vec::<&(&str, &str, &str)>::new());
     }
 }

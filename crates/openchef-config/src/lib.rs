@@ -25,8 +25,9 @@ pub use edit::{with_value, with_values};
 pub use error::Error;
 pub use model::{
     AcpCommand, Agent, Billing, Capability, Chef, Config, DEFAULT_MAX_CONCURRENT, EffortProfile,
-    FULL_RESPONSIBILITY_WARNING, GlyphChoice, Layout, MergePolicy, Phase, PhaseRouting, PlanTier,
-    Pool, Provider, Quota, Retention, Runtime, Sandbox, Strategy, Tui, Unattended, Workspace,
+    FULL_RESPONSIBILITY_WARNING, GlyphChoice, Layout, Memory, MergePolicy, Phase, PhaseRouting,
+    PlanTier, Pool, Provider, Quota, Retention, Runtime, Sandbox, Strategy, Tui, Unattended,
+    Workspace,
 };
 pub use models::{Column, Models, Pin, Target, column};
 pub use paths::{HOME_ENV, Paths};

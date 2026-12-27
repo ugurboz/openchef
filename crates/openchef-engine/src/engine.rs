@@ -103,6 +103,10 @@ pub type CheckVerify = Arc<
     dyn Fn(&Task, &str, &CancellationToken) -> BoxFuture<'static, Result<(), String>> + Send + Sync,
 >;
 
+/// What earlier tasks taught about the project of a task, for its planner; empty when
+/// nothing is known (#334).
+pub type Lessons = Arc<dyn Fn(&Task) -> BoxFuture<'static, String> + Send + Sync>;
+
 /// Learns that a pool ran out of quota until a time (`None`: unknown), so routing can
 /// cool it down (§10.3).
 pub type PoolExhausted = Arc<dyn Fn(&str, Option<OffsetDateTime>) + Send + Sync>;
@@ -133,6 +137,8 @@ pub struct Config {
     /// Checks a pipeline's verification commands, which the planner wrote, before each
     /// run; `None` runs them unchecked.
     pub check_verify: Option<CheckVerify>,
+    /// Lessons for the planner; `None` tells it nothing.
+    pub lessons: Option<Lessons>,
     /// `~/.openchef/worktrees`.
     pub worktree_root: PathBuf,
     /// `~/.openchef/shadow`: private git directories of folder tasks (D-049).
@@ -176,6 +182,7 @@ impl Config {
             verify_env: Vec::new(),
             confine_verify: None,
             check_verify: None,
+            lessons: None,
             worktree_root: home.join("worktrees"),
             shadow_root: home.join("shadow"),
             user_home: std::env::home_dir(),

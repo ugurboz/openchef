@@ -39,6 +39,7 @@ Commands:
   quota      Show each pool's quota windows, health and resets
   projects   The projects OpenChef knows, or the ones a text names
   chef       Chef, the agent that supervises the others
+  memory     Shows what Chef learned, forgets it, or turns the memory on or off (#334)
   away       Tell OpenChef you are away, or back (D-079)
   gc         Remove what finished tasks left behind (#252)
   chat       Say something to Chef and print its answer
@@ -764,6 +765,111 @@ Options:
 
   -h, --help
           Print help (see a summary with '-h')
+```
+
+## `openchef memory`
+
+```text
+Shows what Chef learned, forgets it, or turns the memory on or off (#334).
+
+Lessons that finished tasks left about their projects, how the agents did, and what you answered to requests. They are hints for Chef and the planners and allow nothing by themselves. All of it stays on this computer.
+
+Usage: openchef memory [OPTIONS] [COMMAND]
+
+Commands:
+  list    Shows everything it holds (the default)
+  forget  Forgets one lesson, or everything with --all
+  on      Turns the memory on
+  off     Turns it off: nothing is written or read; what it holds stays
+
+Options:
+      --home <DIR>
+          OpenChef home directory (default: $OPENCHEF_HOME or ~/.openchef)
+
+      --json
+          Print as JSON
+
+  -h, --help
+          Print help (see a summary with '-h')
+```
+
+## `openchef memory list`
+
+```text
+Shows everything it holds (the default)
+
+Usage: openchef memory list [OPTIONS]
+
+Options:
+      --home <DIR>
+          OpenChef home directory (default: $OPENCHEF_HOME or ~/.openchef)
+
+      --json
+          Print as JSON
+
+  -h, --help
+          Print help
+```
+
+## `openchef memory forget`
+
+```text
+Forgets one lesson, or everything with --all
+
+Usage: openchef memory forget [OPTIONS] <ID|--all>
+
+Arguments:
+  [ID]
+          The lesson's number
+
+Options:
+      --all
+          Every lesson, how the agents did and what you answered so far
+
+      --home <DIR>
+          OpenChef home directory (default: $OPENCHEF_HOME or ~/.openchef)
+
+      --json
+          Print as JSON
+
+  -h, --help
+          Print help
+```
+
+## `openchef memory on`
+
+```text
+Turns the memory on
+
+Usage: openchef memory on [OPTIONS]
+
+Options:
+      --home <DIR>
+          OpenChef home directory (default: $OPENCHEF_HOME or ~/.openchef)
+
+      --json
+          Print as JSON
+
+  -h, --help
+          Print help
+```
+
+## `openchef memory off`
+
+```text
+Turns it off: nothing is written or read; what it holds stays
+
+Usage: openchef memory off [OPTIONS]
+
+Options:
+      --home <DIR>
+          OpenChef home directory (default: $OPENCHEF_HOME or ~/.openchef)
+
+      --json
+          Print as JSON
+
+  -h, --help
+          Print help
 ```
 
 ## `openchef away`

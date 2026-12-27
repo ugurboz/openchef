@@ -29,7 +29,7 @@ pub const EDITS_HERE: &str = "Edit(./**)";
 #[must_use]
 pub fn rules_for(req: &Request, eval: &Evaluator) -> Vec<String> {
     let found = match req.tool.as_str() {
-        "Bash" => bash_rules(req.command.as_deref().unwrap_or("")),
+        "Bash" => command_rules(req.command.as_deref().unwrap_or("")),
         t if is_edit(t) => req
             .paths
             .iter()
@@ -61,7 +61,8 @@ pub fn rules_for(req: &Request, eval: &Evaluator) -> Vec<String> {
 
 /// One prefix rule per command of the line that does not already run freely. A loop's own
 /// redirects have no name a rule could hold.
-fn bash_rules(command: &str) -> Vec<String> {
+#[must_use]
+pub fn command_rules(command: &str) -> Vec<String> {
     let Ok(cmds) = split(command) else {
         return Vec::new();
     };

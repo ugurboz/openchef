@@ -222,6 +222,19 @@ with `gh auth login`. Tasks themselves never push.
 For a website, connect that repository once at its host (on Vercel:
 <https://vercel.com/new>, *Import*, *Deploy*). Each later publish then updates the site.
 
+## What Chef remembers
+
+A finished task leaves a short lesson about its project: which checks passed, what failed
+first and what the reviewers had fixed. Chef adds its own, and you can ask for one
+("remember that the tests need Node 22"). The next plan in that project reads the ones that
+fit. Chef also knows how each agent did at each kind of work, and what you usually allow or
+refuse.
+
+`/memory` shows all of it. Select a lesson with the arrow keys and press `d` to forget it;
+`space` on the first row turns the memory off. `openchef memory forget --all` forgets
+everything. It stays on this computer, secrets are taken out, and it never allows a command
+by itself.
+
 ## Away: let the work finish while you are gone
 
 Tell Chef you are leaving ("I'm off for the night", "ben gidiyorum"), type `/away` in

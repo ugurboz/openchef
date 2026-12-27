@@ -26,6 +26,7 @@ use crate::approver::{ChefRoute, Granted, LateQueue, PolicyApprover};
 use crate::awake::{KeepAwake, store_count, system_hold};
 use crate::chef::{Chef, ChefTap, DaemonKitchen, Tee};
 use crate::env::session_env;
+use crate::memory::Memory;
 use crate::notify::desktop_notifier;
 use crate::policy::Policies;
 use crate::quota::{
@@ -138,6 +139,7 @@ async fn services(
     ));
     // One catalog: `/model` and Chef's `list_models` share its listings (#563).
     let catalog = crate::catalog::Catalog::shared(&cfg);
+    let memory = Memory::new(store.clone(), Arc::clone(&router));
     let hands = crate::chef::Hands {
         finder: Some(Arc::clone(&finder)),
         chat: Some(chat.clone()),
@@ -149,7 +151,9 @@ async fn services(
         config_file: Some(paths.config.clone()),
         away: Some(Arc::clone(&away)),
         copies: Some(chef_copies(&paths.shadow)),
+        memory: Some(memory.clone()),
     };
+    methods.extend(crate::memory::memory_methods(memory, paths.config.clone()));
     methods.extend(crate::chef::chef_methods(
         chef.clone(),
         Arc::clone(&router),
@@ -349,7 +353,7 @@ fn start_chef(
     router: &Arc<QuotaRouter>,
     quota: &Quota,
     runtimes: Runtimes,
-    (exe, token, tools): (PathBuf, String, crate::chef::ChefTools),
+    (exe, token, tools, memory): (PathBuf, String, crate::chef::ChefTools, Memory),
     (cell, chat): (
         &Arc<std::sync::OnceLock<Service>>,
         &Arc<std::sync::OnceLock<crate::chat::Chat>>,
@@ -368,6 +372,7 @@ fn start_chef(
             home: paths.home.clone(),
             token,
             tools: Arc::new(tools),
+            memory,
         }),
         runtimes,
         (&cfg.chef).into(),
@@ -444,6 +449,7 @@ fn build(
     let sandboxes = sandboxes(cfg, paths, &policies, &exe)?;
     let cell = Arc::new(std::sync::OnceLock::new());
     let chat_cell = Arc::new(std::sync::OnceLock::new());
+    let memory = Memory::new(store.clone(), Arc::clone(&router));
     let chef = start_chef(
         cfg,
         paths,
@@ -454,6 +460,7 @@ fn build(
             exe.clone(),
             tokens.chef(),
             chef_tools(&policies, &classes, &queue, &away, &paths.shadow),
+            memory.clone(),
         ),
         (&cell, &chat_cell),
     );
@@ -492,6 +499,13 @@ fn build(
         chef.ready(),
         Arc::clone(&away),
     ));
+    engine.lessons = Some({
+        let memory = memory.clone();
+        Arc::new(move |t: &Task| {
+            let (memory, t) = (memory.clone(), t.clone());
+            Box::pin(async move { memory.for_planner(&t).await })
+        })
+    });
     engine.pool_exhausted = Some({
         let q = quota.clone();
         Arc::new(move |pool: &str, until: Option<OffsetDateTime>| q.exhausted(pool, until))
@@ -516,6 +530,7 @@ fn build(
             Arc::new(crate::chef::CapacityTap(Arc::clone(&router))),
             Arc::new(awake.tap()),
             Arc::new(crate::clis::FailureTap::new(failures.clone(), cfg)),
+            Arc::new(memory.tap()),
         ]))),
         sandbox_check: Some(Arc::new(|| {
             openchef_sandbox::check()
@@ -826,6 +841,7 @@ mod tests {
             chef: openchef_config::Chef::default(),
             sandbox: openchef_config::Sandbox::default(),
             retention: openchef_config::Retention::default(),
+            memory: openchef_config::Memory::default(),
             clis_off: std::collections::BTreeSet::new(),
         };
         let got = agents(&cfg);

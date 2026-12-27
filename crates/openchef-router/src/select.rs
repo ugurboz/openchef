@@ -30,6 +30,9 @@ pub struct Candidate {
     pub excluded: bool,
     /// The agent's target share for the weighted strategy.
     pub weight: u32,
+    /// How well it did at this kind of work so far, 1 when nothing speaks against it; the
+    /// auto strategy counts its quota by it.
+    pub track: f64,
 }
 
 /// One routing decision's parameters.
@@ -162,8 +165,8 @@ fn weighted(eligible: &[&Candidate], counters: &mut Counters) -> Decision {
 }
 
 /// Spends the subscriptions the user pays for evenly before their windows reset:
-/// headroom, weighted up when the reset is near, discounted by recent failures, for API
-/// pools and for red health. Ties keep config order.
+/// headroom, weighted up when the reset is near, discounted for a poor track record, for
+/// API pools and for red health. Ties keep config order.
 fn auto(eligible: &[&Candidate]) -> Decision {
     let mut best = eligible[0];
     let mut best_score = score(best);
@@ -202,7 +205,7 @@ fn score(c: &Candidate) -> f64 {
     if c.health == Health::Red {
         s *= 0.5;
     }
-    s
+    s * c.track
 }
 
 #[cfg(test)]
@@ -227,6 +230,7 @@ mod tests {
             api: false,
             excluded: false,
             weight,
+            track: 1.0,
         }
     }
 
@@ -267,6 +271,26 @@ mod tests {
             ..req(Strategy::Ordered, Importance::High)
         };
         assert_eq!(choose(chosen, &c, &mut n).unwrap().agent, "haiku");
+    }
+
+    /// #334: of two agents with the same quota left the one whose work holds up goes
+    /// first; a much emptier quota still decides.
+    #[test]
+    fn a_track_record_breaks_the_tie() {
+        let mut c = cands();
+        c[0].track = 0.8;
+        let pick = |c: &[Candidate]| {
+            choose(
+                req(Strategy::Auto, Importance::High),
+                c,
+                &mut Counters::new(),
+            )
+            .unwrap()
+            .agent
+        };
+        assert_eq!(pick(&c), "gpt");
+        c[0].headroom = 0.9;
+        assert_eq!(pick(&c), "opus");
     }
 
     #[test]

@@ -138,6 +138,12 @@ pub(crate) enum Command {
     /// Shows Chef's state, agent and last note. Chef is never off (D-062): when its
     /// agent cannot go on, a successor takes over or Chef says when it continues.
     Chef(ChefArgs),
+    /// Shows what Chef learned, forgets it, or turns the memory on or off.
+    ///
+    /// Lessons that finished tasks left about their projects, how the agents did, and what
+    /// you answered to requests. They are hints for Chef and the planners and allow
+    /// nothing by themselves. All of it stays on this computer.
+    Memory(MemoryArgs),
     /// Tell OpenChef you are away, or back (D-079).
     ///
     /// While you are away no task waits for you: Chef decides what would have asked
@@ -464,6 +470,37 @@ pub(crate) struct ChefArgs {
     /// Print as JSON.
     #[arg(long)]
     pub(crate) json: bool,
+}
+
+#[derive(Debug, clap::Args)]
+pub(crate) struct MemoryArgs {
+    #[command(subcommand)]
+    pub(crate) command: Option<MemoryCommand>,
+    /// Print as JSON.
+    #[arg(long, global = true)]
+    pub(crate) json: bool,
+}
+
+#[derive(Debug, Subcommand)]
+pub(crate) enum MemoryCommand {
+    /// Shows everything it holds (the default).
+    List,
+    /// Forgets one lesson, or everything with --all.
+    Forget(MemoryForgetArgs),
+    /// Turns the memory on.
+    On,
+    /// Turns it off: nothing is written or read; what it holds stays.
+    Off,
+}
+
+#[derive(Debug, clap::Args)]
+#[group(required = true, multiple = false)]
+pub(crate) struct MemoryForgetArgs {
+    /// The lesson's number.
+    pub(crate) id: Option<i64>,
+    /// Every lesson, how the agents did and what you answered so far.
+    #[arg(long)]
+    pub(crate) all: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]

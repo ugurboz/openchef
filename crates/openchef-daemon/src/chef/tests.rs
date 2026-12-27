@@ -1866,6 +1866,7 @@ async fn task_status_shows_what_the_agent_said() {
         away: None,
         finder: None,
         copies: None,
+        memory: None,
     };
     let out = hands
         .act(
@@ -1893,6 +1894,14 @@ async fn task_status_shows_what_the_agent_said() {
 /// A service over a fake agent whose turns hang, so a task stays running.
 pub(crate) async fn service(
     dir: &std::path::Path,
+) -> (openchef_engine::service::Service, FakeRuntime) {
+    service_with(dir, |_| {}).await
+}
+
+/// [`service`] with its parts changed by `adjust` before it starts.
+pub(crate) async fn service_with(
+    dir: &std::path::Path,
+    adjust: impl FnOnce(&mut openchef_engine::service::Deps),
 ) -> (openchef_engine::service::Service, FakeRuntime) {
     let store = openchef_store::Store::open(&dir.join("state.db"))
         .await
@@ -1934,7 +1943,7 @@ pub(crate) async fn service(
         })
     });
     let cfg = openchef_engine::Config::new(store, runtimes, router, spec_for, &dir.join("home"));
-    let s = openchef_engine::service::Service::new(openchef_engine::service::Deps {
+    let mut deps = openchef_engine::service::Deps {
         engine: cfg,
         event_dir: dir.join("events"),
         default_permissions: None,
@@ -1944,8 +1953,9 @@ pub(crate) async fn service(
         notify: None,
         tap: None,
         sandbox_check: None,
-    })
-    .unwrap();
+    };
+    adjust(&mut deps);
+    let s = openchef_engine::service::Service::new(deps).unwrap();
     s.start().await.unwrap();
     (s, fake)
 }
@@ -1966,7 +1976,12 @@ impl Desk {
         let dir = tempfile::tempdir().unwrap();
         let folder = dir.path().join("work");
         std::fs::create_dir_all(&folder).unwrap();
-        let (s, fake) = service(dir.path()).await;
+        let mut memory = None;
+        let (s, fake) = service_with(dir.path(), |deps| {
+            let store = deps.engine.store.clone();
+            memory = Some(crate::memory::tests::memory(store));
+        })
+        .await;
         fake.push([Turn {
             hang: true,
             ..Turn::default()
@@ -1994,6 +2009,7 @@ impl Desk {
                 dir.path().join("shadow"),
                 None,
             ))),
+            memory,
         };
         Self {
             dir,
@@ -4307,6 +4323,37 @@ async fn chef_takes_its_own_change_back() {
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "print(1)\n");
     let again = call().await;
     assert!(again.refused && again.text.contains("nothing"), "{again:?}");
+    d.close().await;
+}
+
+/// #334: Chef's lesson is about the conversation's project or a task's; one that names
+/// neither, or an unknown one, is refused.
+#[tokio::test(flavor = "multi_thread")]
+async fn chef_remembers_for_a_project() {
+    use serde_json::json;
+    let d = Desk::open().await;
+    let folder = tempfile::tempdir().unwrap();
+    let (c, _) = d.s.user_said(folder.path(), None, "hi").await.unwrap();
+    let remember = |args: serde_json::Value| d.hands.act("remember", args);
+
+    let r = remember(json!({"text": "Run make check.", "conversation": c.id})).await;
+    assert!(!r.refused, "{r:?}");
+    let r = remember(json!({"text": "The task's trap.", "task": d.task.id})).await;
+    assert!(!r.refused, "{r:?}");
+    for args in [
+        json!({"text": "About nothing."}),
+        json!({"text": " ", "conversation": c.id}),
+        json!({"text": "Nowhere.", "conversation": 999}),
+    ] {
+        assert!(remember(args.clone()).await.refused, "{args}");
+    }
+
+    let memory = d.hands.memory.as_ref().unwrap();
+    let here = memory.for_chef(&[c.folder]).await;
+    assert!(here.contains("- Run make check."), "{here}");
+    assert!(!here.contains("trap"), "{here}");
+    let there = memory.for_chef(&[d.task.repo_root.clone()]).await;
+    assert!(there.contains("- The task's trap."), "{there}");
     d.close().await;
 }
 

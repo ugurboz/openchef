@@ -1369,6 +1369,10 @@ fn modal_text(
             "/settings — saved in config.toml".to_owned(),
             crate::settings::lines(values.as_deref(), *row, inner_width(area)),
         ),
+        Modal::Memory { data, row } => (
+            "/memory — what Chef learned".to_owned(),
+            crate::memory::lines(data.as_deref(), *row, inner_width(area)),
+        ),
         Modal::Plan {
             id,
             plan,
@@ -1477,6 +1481,7 @@ fn modal_place(m: &crate::app::Modal, home: Rect, area: Rect, size: (u16, u16)) 
         | crate::app::Modal::Model { .. }
         | crate::app::Modal::Resume { .. }
         | crate::app::Modal::Settings { .. }
+        | crate::app::Modal::Memory { .. }
         | crate::app::Modal::Sandbox { .. }
         | crate::app::Modal::Away { .. }
         | crate::app::Modal::Quick { .. }

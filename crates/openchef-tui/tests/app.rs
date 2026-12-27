@@ -476,16 +476,16 @@ fn history_and_completion_in_the_input_line() {
     app.update(ctrl('u'));
     type_only(&mut app, "/m");
     let names: Vec<&str> = app.menu().iter().map(|c| c.0).collect();
-    assert_eq!(names, ["/mode", "/model", "/merge"]);
+    assert_eq!(names, ["/mode", "/model", "/memory", "/merge"]);
     app.update(key(KeyCode::Down));
     assert_eq!(app.completion, 1);
     app.update(key(KeyCode::Up));
     app.update(key(KeyCode::Up));
-    assert_eq!(app.completion, 2, "the selection wraps");
+    assert_eq!(app.completion, 3, "the selection wraps");
     app.update(key(KeyCode::Up));
     assert_eq!(
         app.update(key(KeyCode::Enter)),
-        [Cmd::Remember("/model".into()), Cmd::GetSettings],
+        [Cmd::Remember("/memory".into()), Cmd::GetMemory],
         "enter runs a command without an argument"
     );
     app.update(key(KeyCode::Esc));
@@ -6023,4 +6023,84 @@ fn a_click_on_a_wide_answer_sends_that_one() {
     // 12 and 14 columns, one of padding on each side, two between them.
     assert_eq!([clicked(0), clicked(11)], [answers[0], answers[0]]);
     assert_eq!([clicked(16), clicked(29)], [answers[1], answers[1]]);
+}
+
+fn memory(enabled: bool) -> openchef_api::MemoryWire {
+    let lesson = |id, project: &str, text: &str| openchef_api::LessonWire {
+        id,
+        project: project.into(),
+        task: None,
+        text: text.into(),
+        created_at: "2026-12-27T10:00:00Z".into(),
+    };
+    let track = |agent: &str, work: &str, verified, findings| openchef_api::TrackWire {
+        agent: agent.into(),
+        work: work.into(),
+        attempts: 7,
+        verified,
+        findings,
+    };
+    openchef_api::MemoryWire {
+        enabled,
+        lessons: vec![
+            lesson(
+                4,
+                "/work/app",
+                "Add the parser: done.\nChecks that passed: `make check`.",
+            ),
+            lesson(2, "/work/site", "The tests need node 22."),
+        ],
+        agents: vec![
+            track("codex", "bugfix", 6, 2),
+            track("codex", "docs", 7, 0),
+            track("opus", "bugfix", 7, 1),
+        ],
+        answers: vec![openchef_api::AnswerWire {
+            what: "Bash(npm test:*)".into(),
+            allowed: 4,
+            denied: 1,
+        }],
+    }
+}
+
+/// #334: `/memory` shows what Chef learned; the selected lesson is shown whole and can be
+/// forgotten, and the first row turns the memory off.
+#[test]
+fn memory_shows_what_chef_learned_and_forgets_it() {
+    let mut app = connected();
+    app.update(key(KeyCode::Esc));
+    assert_eq!(typed(&mut app, "/memory"), [Cmd::GetMemory]);
+    assert!(screen(&app, 100, 30).contains("reading Chef's memory…"));
+    app.update(Msg::Memory(Box::new(memory(true))));
+    app.update(key(KeyCode::Down));
+    insta::assert_snapshot!(screen(&app, 100, 30));
+
+    assert_eq!(
+        app.update(key(KeyCode::Char('d'))),
+        [Cmd::ForgetLesson(4)],
+        "the selected one"
+    );
+    app.update(key(KeyCode::Down));
+    app.update(key(KeyCode::Down));
+    let mut left = memory(true);
+    left.lessons.truncate(1);
+    app.update(Msg::Memory(Box::new(left)));
+    assert_eq!(
+        app.update(key(KeyCode::Char('d'))),
+        [Cmd::ForgetLesson(4)],
+        "the selection stays on a lesson"
+    );
+
+    app.update(key(KeyCode::Up));
+    assert_eq!(app.update(key(KeyCode::Char('d'))), []);
+    assert_eq!(app.update(key(KeyCode::Char(' '))), [Cmd::SetMemory(false)]);
+    app.update(Msg::Memory(Box::new(memory(false))));
+    let off = screen(&app, 60, 24);
+    assert!(off.contains("Nothing is written or read."), "{off}");
+    assert_eq!(app.update(key(KeyCode::Enter)), [Cmd::SetMemory(true)]);
+
+    // An answer that comes after the screen was closed opens nothing.
+    app.update(key(KeyCode::Esc));
+    app.update(Msg::Memory(Box::new(memory(true))));
+    assert!(app.modal.is_none());
 }
