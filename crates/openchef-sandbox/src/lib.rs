@@ -88,7 +88,7 @@ pub fn prepare(policy: &Policy, helper: &Path) -> Result<Option<Spec>, Error> {
     #[cfg(not(windows))]
     {
         // Nothing on disk changes for a session on macOS and Linux.
-        let _unused = (policy, helper);
+        let _ = (policy, helper);
         Ok(None)
     }
 }
