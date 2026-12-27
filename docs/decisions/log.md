@@ -3504,3 +3504,33 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
 - **Consequences:** the helper still opens what is missing when it starts the CLI, for
   files that appeared in between. A path counts as open when its root has the ACE, because
   Windows writes the root last (measured on Windows 11; a test holds it).
+
+## D-146 — Chef's memory: lessons are kept, the rest is read from history
+*2026-12-28 · maintainer · #334 phase 1*
+
+- **Context:** every new session of Chef and every planner started from nothing: which
+  command tests this project, which agent fails at what, what the user always refuses.
+- **Options:** (a) a dependency such as claude-mem; (b) own tables for notes, an agent
+  scorecard and the user's habits, written while tasks run; (c) a table for the lessons
+  only, and queries over the attempts, findings and requests that the store keeps anyway.
+- **Challenge:** (b) was built first. Its scorecard counted quota failovers, daemon restarts
+  and CLIs that never started as failures of the agent, was read only at the daemon's start,
+  and put an agent without a record behind one with a good one. A second copy of the
+  history also has to be written at every place where an attempt or a task can end.
+- **Decision:** (c), as architecture §7.6 describes.
+  - A lesson is built from facts in the store. The only words of an agent in it are one line
+    per finding that was fixed, and what Chef writes itself. It comes from work on files that
+    somebody else may have written, so prompts call it a hint and not an instruction, and no
+    permission rule reads the memory.
+  - A note that Chef or the user kept on purpose reaches every planner of its project and is
+    not pushed out by finished tasks: "the tests need Node 22" shares no word with "add a
+    button".
+  - The user's answers inform Chef. They never answer a request: only a rule or a decision
+    does.
+  - The track record lowers an agent's score by at most 30 %, never excludes it, and says
+    nothing below five attempts: quota stays the first criterion.
+  - It is on unless `[memory] enabled = false`. "Forget everything" also stops looking at
+    attempts and answers from before that moment, which stay in the reports.
+- **Consequences:** an update brings the track record and the answers of the last 90 days at
+  once; lessons begin with the next finished task. Words, not meaning, find a lesson: a goal
+  in another language than its lessons finds few. Recall by meaning is phase 2.

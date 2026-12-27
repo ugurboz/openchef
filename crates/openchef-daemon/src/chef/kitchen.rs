@@ -24,6 +24,8 @@ pub(crate) struct DaemonKitchen {
     pub(crate) token: String,
     /// Decides Chef's tool requests, in the project the user spoke about last (D-089).
     pub(crate) tools: Arc<ChefTools>,
+    /// What Chef learned, for its new sessions (#334).
+    pub(crate) memory: crate::memory::Memory,
 }
 
 impl DaemonKitchen {
@@ -54,14 +56,22 @@ impl Kitchen for DaemonKitchen {
 
     fn memory(&self, conversations: Vec<i64>) -> BoxFuture<'static, String> {
         let service = self.service.get().cloned();
+        let memory = self.memory.clone();
         Box::pin(async move {
             let Some(s) = service else {
                 return String::new();
             };
             let mut out = String::new();
+            let mut projects = Vec::new();
             for id in conversations {
                 out.push_str(&left_off(&s, id).await);
+                if let Ok((c, _)) = s.conversation(id, 0).await
+                    && !projects.contains(&c.folder)
+                {
+                    projects.push(c.folder);
+                }
             }
+            out.push_str(&memory.for_chef(&projects).await);
             out
         })
     }

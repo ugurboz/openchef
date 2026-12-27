@@ -19,6 +19,7 @@ mod debate;
 mod error;
 mod id;
 mod machine;
+pub mod memory;
 mod status;
 mod task;
 pub mod text;

@@ -11,7 +11,7 @@
 use std::collections::BTreeMap;
 
 use openchef_config::{
-    Config, DEFAULT_MAX_CONCURRENT, EffortProfile, Error, GlyphChoice, HOME_ENV, Layout,
+    Config, DEFAULT_MAX_CONCURRENT, EffortProfile, Error, GlyphChoice, HOME_ENV, Layout, Memory,
     MergePolicy, Paths, Phase, PlanTier, Provider, Runtime, Strategy, default_config,
 };
 
@@ -753,4 +753,47 @@ fn sandbox_default_is_normal_and_round_trips() {
         "round trip"
     );
     assert!(Config::parse(&format!("{VALID}[sandbox]\ndefault = \"yes\"\n")).is_err());
+}
+
+/// #334: `[memory] enabled` is on unless set; the default is not written.
+#[test]
+fn memory_is_enabled_by_default_and_not_written() {
+    let cfg = Config::parse(VALID).unwrap();
+    assert!(cfg.memory.enabled, "on when missing");
+    assert_eq!(cfg.memory, Memory::default());
+    assert!(
+        default_config(&[Runtime::Claude], &BTreeMap::new())
+            .memory
+            .enabled
+    );
+    assert!(!cfg.to_toml().unwrap().contains("[memory"));
+    let explicit = Config::parse(&format!("{VALID}[memory]\nenabled = true\n")).unwrap();
+    assert!(explicit.memory.enabled);
+    assert!(
+        !explicit.to_toml().unwrap().contains("[memory"),
+        "a value equal to the default is not written"
+    );
+}
+
+/// #334: `[memory] enabled = false` turns Chef's memory off and round-trips.
+#[test]
+fn memory_off_parses_and_round_trips() {
+    let cfg = Config::parse(&format!("{VALID}[memory]\nenabled = false\n")).unwrap();
+    assert!(!cfg.memory.enabled);
+    let toml = cfg.to_toml().unwrap();
+    assert!(toml.contains("[memory]"), "{toml}");
+    assert!(toml.contains("enabled = false"), "{toml}");
+    assert!(!Config::parse(&toml).unwrap().memory.enabled, "round trip");
+}
+
+/// #334: `[memory]` takes a boolean `enabled` and nothing else.
+#[test]
+fn memory_rejects_bad_values_and_unknown_keys() {
+    assert!(Config::parse(&format!("{VALID}[memory]\nenabled = \"yes\"\n")).is_err());
+    assert!(Config::parse(&format!("{VALID}[memory]\nenabled = 1\n")).is_err());
+    let unknown = Config::parse(&format!("{VALID}[memory]\nlimit = 5\n")).unwrap_err();
+    assert!(
+        problems(unknown)[0].contains("unknown key \"memory.limit\""),
+        "unknown key accepted"
+    );
 }

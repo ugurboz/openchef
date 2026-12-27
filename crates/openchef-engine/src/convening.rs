@@ -152,7 +152,7 @@ impl Run<'_> {
             repair: plan::repair_prompt,
             spends: false,
         };
-        let prompt = self.planner_prompt();
+        let prompt = self.planner_prompt().await;
         for m in members.iter_mut() {
             match self
                 .judge_turns(0, &m.attempt, &m.agent, &prompt, &mut m.live, &judge)

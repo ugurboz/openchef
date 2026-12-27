@@ -124,16 +124,21 @@ pub(crate) fn scan_step(r: &Row<'_>) -> Result<Step, Error> {
         index: r.get(1)?,
         title: r.get(2)?,
         prompt: r.get(3)?,
-        files: serde_json::from_str(&files).map_err(|_| Error::Corrupt {
-            column: "steps.files",
-            value: files.clone(),
-        })?,
+        files: parse_files(&files)?,
         verify: r.get(5)?,
         importance: parse_enum("steps.importance", &r.get::<_, String>(6)?)?,
         status: parse_enum("steps.status", &r.get::<_, String>(7)?)?,
         retries: r.get(8)?,
         verified_commit: r.get(9)?,
         updated_at: parse_time("steps.updated_at", &r.get::<_, String>(10)?)?,
+    })
+}
+
+/// A step's files as the `files` column holds them.
+pub(crate) fn parse_files(files: &str) -> Result<Vec<String>, Error> {
+    serde_json::from_str(files).map_err(|_| Error::Corrupt {
+        column: "steps.files",
+        value: files.to_owned(),
     })
 }
 

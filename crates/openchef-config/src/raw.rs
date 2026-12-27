@@ -42,6 +42,8 @@ struct RawConfig {
     sandbox: RawSandbox,
     #[serde(default, skip_serializing_if = "RawRetention::is_empty")]
     retention: RawRetention,
+    #[serde(default, skip_serializing_if = "RawMemory::is_empty")]
+    memory: RawMemory,
     #[serde(default, skip_serializing_if = "RawClis::is_empty")]
     clis: RawClis,
 }
@@ -88,9 +90,39 @@ impl From<crate::model::Retention> for RawRetention {
 }
 
 #[derive(Debug, Default, Deserialize, Serialize)]
+struct RawMemory {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    enabled: Option<bool>,
+}
+
+impl RawMemory {
+    const fn is_empty(&self) -> bool {
+        self.enabled.is_none()
+    }
+}
+
+impl From<crate::model::Memory> for RawMemory {
+    /// The default is not written.
+    fn from(m: crate::model::Memory) -> Self {
+        Self {
+            enabled: (m != crate::model::Memory::default()).then_some(m.enabled),
+        }
+    }
+}
+
+#[derive(Debug, Default, Deserialize, Serialize)]
 struct RawSandbox {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     default: Option<bool>,
+}
+
+impl From<crate::model::Sandbox> for RawSandbox {
+    /// Normal mode (the default) is not written.
+    fn from(s: crate::model::Sandbox) -> Self {
+        Self {
+            default: s.default.then_some(true),
+        }
+    }
 }
 
 impl RawSandbox {
@@ -444,6 +476,7 @@ const ROOT: Schema = Schema::Keys(&[
     ("workspace", Schema::Keys(&[("roots", Schema::Leaf)])),
     ("sandbox", Schema::Keys(&[("default", Schema::Leaf)])),
     ("retention", Schema::Keys(&[("days", Schema::Leaf)])),
+    ("memory", Schema::Keys(&[("enabled", Schema::Leaf)])),
     ("clis", Schema::Keys(&[("off", Schema::Leaf)])),
     (
         "chef",
@@ -587,6 +620,12 @@ fn validate(raw: &RawConfig) -> Result<Config, Vec<String>> {
         .map_or_else(crate::model::Retention::default, |days| {
             crate::model::Retention { days }
         });
+    let memory = raw
+        .memory
+        .enabled
+        .map_or_else(crate::model::Memory::default, |enabled| {
+            crate::model::Memory { enabled }
+        });
     let clis_off = validate_clis(&raw.clis, &agents, &mut p);
     if p.0.is_empty() {
         Ok(Config {
@@ -602,6 +641,7 @@ fn validate(raw: &RawConfig) -> Result<Config, Vec<String>> {
             chef,
             sandbox,
             retention,
+            memory,
             clis_off,
         })
     } else {
@@ -1313,10 +1353,9 @@ pub(crate) fn encode(config: &Config) -> Result<String, Error> {
             roots: (config.workspace != crate::model::Workspace::default())
                 .then(|| config.workspace.roots.clone()),
         },
-        sandbox: RawSandbox {
-            default: config.sandbox.default.then_some(true),
-        },
+        sandbox: RawSandbox::from(config.sandbox),
         retention: RawRetention::from(config.retention),
+        memory: RawMemory::from(config.memory),
         clis: RawClis::from(&config.clis_off),
         tui: RawTui {
             layout: (config.tui.layout != Layout::default()).then(|| config.tui.layout.to_string()),

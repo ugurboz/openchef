@@ -15,6 +15,7 @@ mod db;
 mod debate;
 mod error;
 mod findings;
+mod memory;
 mod migrate;
 mod quota;
 mod resume;
@@ -30,6 +31,9 @@ pub use council::CouncilPlan;
 pub use db::{Clock, OpenOptions, Store};
 pub use error::Error;
 pub use findings::FindingRow;
+pub use memory::{
+    FinishedAttempt, HISTORY_DAYS, LESSON_DAYS, LESSONS_PER_PROJECT, Lesson, UserAnswer,
+};
 pub use migrate::Migration;
 pub use quota::{ObservationRow, Spend};
 pub use resume::{Resume, ResumeEnd};

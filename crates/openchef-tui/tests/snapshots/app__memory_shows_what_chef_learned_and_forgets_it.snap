@@ -1,0 +1,34 @@
+---
+source: crates/openchef-tui/tests/app.rs
+expression: "screen(&app, 100, 30)"
+---
+ ◉ OpenChef                            Chat    Agents    Work                            + New chat
+                                                                │ Active
+            ┌ /memory — what Chef learned ────────────────────────────────────────────┐
+            │                                                                         │
+            │    Chef's memory   on                                                   │
+            │    Hints for Chef and the planners. They allow nothing by themselves.   │
+            │                                                                         │
+            │    How the agents did (last 90 days)                                    │
+            │    codex  bugfix  6 of 7 passed · 2 serious findings                    │
+            │           docs    7 of 7 passed                                         │
+            │    opus   bugfix  7 of 7 passed · 1 serious finding                     │
+            │                                                                         │
+            │    What you answered (last 90 days)                                     │
+            │    Bash(npm test:*)  allowed 4× · refused 1×                            │
+            │                                                                         │
+            │    Lessons                                                              │
+            │  › /work/app  2026-12-27 10:00                                          │
+            │    Add the parser: done.                                                │
+            │    Checks that passed: `make check`.                                    │
+            │    /work/site  The tests need node 22.                                  │
+            │                                                                         │
+            │    ↑↓ row · d forget it · esc close                                     │
+            └─────────────────────────────────────────────────────────────────────────┘
+                                                                │
+
+╭──────────────────────────────────────────────────────────────────────────────────────────────────╮
+│ › talk to Chef, or / for commands                                                             ↑  │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+ manual ▾   steps in turn ▾   This computer ▾   Away ○─
+ ◉ Chef —                                                                                 CLIs ›

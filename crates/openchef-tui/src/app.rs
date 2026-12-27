@@ -79,6 +79,8 @@ pub enum Msg {
     },
     /// The `/settings` values in `config.toml`.
     Config(Box<openchef_api::ConfigWire>),
+    /// What Chef's memory holds, for `/memory` (#334).
+    Memory(Box<openchef_api::MemoryWire>),
     /// `config.toml` could not be read for `/settings`: the daemon's reason (#483).
     ConfigFailed(String),
     /// `/settings` saved into `config.toml`, then reloaded by the daemon (#148): what
@@ -244,6 +246,12 @@ pub enum Cmd {
     Projects(String),
     /// Read the `/settings` values from `config.toml`.
     GetConfig,
+    /// Read what Chef's memory holds, for `/memory` (#334).
+    GetMemory,
+    /// Forget one lesson, then read the memory again.
+    ForgetLesson(i64),
+    /// Turn Chef's memory on or off, then read it again.
+    SetMemory(bool),
     /// Write the `/settings` values into `config.toml`.
     SetConfig(Box<openchef_api::ConfigWire>),
     /// Turns one CLI on or off (D-131).
@@ -295,6 +303,8 @@ impl Cmd {
                 | Self::SavePlan(_)
                 | Self::SetSettings { .. }
                 | Self::SetConfig(_)
+                | Self::ForgetLesson(_)
+                | Self::SetMemory(_)
                 | Self::SwitchCli(_)
                 | Self::SetSandbox(_)
                 | Self::SetAway(_)
@@ -381,6 +391,13 @@ pub enum Modal {
         /// The values in `config.toml`.
         values: Option<Box<openchef_api::ConfigWire>>,
         /// The selected row.
+        row: usize,
+    },
+    /// `/memory`: what Chef learned (#334).
+    Memory {
+        /// What it holds, once read.
+        data: Option<Box<openchef_api::MemoryWire>>,
+        /// The selected row: the switch, then the lessons.
         row: usize,
     },
     /// `/sandbox`: the machine's check, once read, and the highlighted choice.
@@ -997,6 +1014,7 @@ impl App {
             Msg::ChatMessage(m) => self.chat_message(*m),
             Msg::Conversations { list, resume } => self.got_conversations(list, resume),
             Msg::Config(c) => self.got_config(*c),
+            Msg::Memory(m) => self.got_memory(m),
             Msg::ConfigFailed(why) => self.config_failed(&why),
             Msg::ConfigSaved { config, reload } => self.config_saved(*config, reload),
             Msg::SandboxCheck(w) => self.got_sandbox_check(*w),

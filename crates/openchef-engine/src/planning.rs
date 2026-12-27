@@ -203,11 +203,16 @@ impl Run<'_> {
     }
 
     /// The planner's instructions for this task.
-    pub(crate) fn planner_prompt(&self) -> String {
+    pub(crate) async fn planner_prompt(&self) -> String {
+        let lessons = match &self.e.cfg.lessons {
+            Some(lessons) => lessons(&self.task).await,
+            None => String::new(),
+        };
         plan::planner_prompt(
             &self.task.prompt,
             self.task.verify.as_deref(),
             self.task.backend == openchef_core::Backend::Sandbox,
+            &lessons,
         )
     }
 
@@ -219,7 +224,7 @@ impl Run<'_> {
         live: &mut Option<Live>,
     ) -> Result<Planned, Error> {
         let schema = plan::schema();
-        let (mut kind, mut msg) = (TurnKind::Prompt, self.planner_prompt());
+        let (mut kind, mut msg) = (TurnKind::Prompt, self.planner_prompt().await);
         for turn in 0..2 {
             let Some(l) = live.as_mut() else {
                 return Err(Error::Session("the planning attempt has no session".into()));

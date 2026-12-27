@@ -630,6 +630,32 @@ above the table.
   council and fix turns of one task together. The steps leave the last turn to the
   integration audit; only an escalation may take it.
 
+### 7.6 Chef's memory (D-146)
+
+Three things from the past reach the agents. All are hints; none allows anything.
+
+- **Lessons.** When a task ends as `done` or `failed`, the daemon writes one note for its
+  project from what the store holds: the checks that passed, the steps with failed attempts
+  and the findings that were fixed. Chef writes its own with `remember`: one for a task
+  takes the place of the daemon's, one for the project is a note kept on purpose. A lesson
+  has up to 600 characters and no secrets. A project keeps 50; tasks' lessons go first, and
+  after 180 days. A planner gets up to five, at most 1500 bytes: up to three notes kept on
+  purpose, then the lessons that share words with the goal (FTS5). A new session of Chef
+  gets five of each project it talks about, the newest instead of the matching ones.
+- **Track record.** Per agent and kind of work (`bugfix`, `feature`, `refactor`, `test`,
+  `docs`, `general`; guessed from a step's files and title): finished attempts, those whose
+  checks passed, and the serious findings on them. An attempt that ran out of quota, was
+  stopped or never opened a session does not count. `list_models` tells Chef the record. The
+  `auto` strategy (§7.4) multiplies an agent's score by 0.7 to 1 for it, from five attempts
+  on.
+- **The user's answers.** How often the user allowed and refused each kind of request, for
+  a new session of Chef.
+
+The last two are read from the attempts, findings and requests of the last 90 days, not
+kept a second time. `/memory` and `openchef memory` show all of it, forget a lesson or
+everything, and turn the memory off (`[memory] enabled = false`): then nothing is written
+or read, and what it holds stays.
+
 ---
 
 ## 8. Workspaces and git
@@ -833,7 +859,8 @@ which spends no tokens (D-128):
   forward-only.
 - **Tables (v1):** `tasks`, `steps`, `attempts`, `sessions`, `turns`, `approvals`,
   `findings`, `quota_observations`, `usage`, `spend`, `flags`, `conversations`,
-  `messages`, `chef_moves`, `chef_actions`, `meta`, `schema_migrations`.
+  `messages`, `chef_moves`, `chef_actions`, `lessons`, `memory_cutoff`, `meta`,
+  `schema_migrations`.
 - **Logs:** each task's normalized events go to
   `~/.openchef/sessions/<task-id>/events.jsonl`, and each agent session's raw CLI lines
   to `~/.openchef/sessions/<task-id>/<attempt-id>-<n>/raw.jsonl` (`n` counts the
@@ -882,6 +909,7 @@ openchef deferred [approve|reject <id>]                # critical requests held 
 openchef report <task>                                 # what happened while away
 openchef attach <session>         # (planned, after v0.1) open the session in its native CLI (resume)
 openchef quota [--refresh]        # pools, windows, resets
+openchef memory [forget <id>|forget --all|on|off]      # what Chef learned (§7.6)
 openchef init                     # detect installed CLIs, create ~/.openchef/config.toml
 openchef doctor                   # versions, auth, protocol checks, probe health
 openchef daemon start|stop|status
@@ -909,7 +937,7 @@ review, merge) that fills in post-order, the current node pulsing while agents w
 `ctrl+b` hides the column and it hides itself below 100 columns. Opening a task shows its event stream (tool calls
 collapsed, diffs rendered) or its debate view (findings per round, who raised them, how
 they were resolved) in the centre. At the bottom: the input between two rules with slash
-commands (`/agent`, `/mode`, `/permissions`, `/layout`, `/quota`, `/clis`, `/help`); a mode line
+commands (`/agent`, `/mode`, `/permissions`, `/layout`, `/quota`, `/clis`, `/memory`, `/help`); a mode line
 with the permission mode the next task starts with (`shift+tab` cycles `manual →
 acceptEdits → plan → auto` as Claude Code; the start value is the settings'
 `defaultMode`; `bypassPermissions` and `dontAsk` only come from flags or settings) and its

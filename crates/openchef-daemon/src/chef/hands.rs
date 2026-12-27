@@ -41,6 +41,9 @@ pub(crate) struct Hands {
     /// Chef's copies of the folders it changed, for `undo_chef_change` (D-126); `None`
     /// where the daemon keeps none.
     pub(crate) copies: Option<Arc<super::Copies>>,
+    /// Where `remember` keeps what Chef learned (#334); `None` where the daemon keeps
+    /// nothing.
+    pub(crate) memory: Option<crate::memory::Memory>,
 }
 
 #[derive(serde::Deserialize, Default)]
@@ -347,14 +350,7 @@ impl Hands {
             "start_task" => self.start(&s, &me, &a).await,
             "task_status" => task_status(&s, &a).await,
             "council_plans" => council_plans(&s, &a).await,
-            "list_models" => {
-                let catalog = self.catalog.as_ref().ok_or("no model list here")?;
-                Ok(format!(
-                    "{}{}",
-                    crate::catalog::describe(&catalog.current().await),
-                    catalog.describe_capabilities()
-                ))
-            }
+            "list_models" => self.list_models().await,
             "approve_plan" => self.approve_plan(&s, &me, &a).await,
             "merge_task" => self.merge_task(&s, &me, &a).await,
             "goal_missed" => {
@@ -366,6 +362,7 @@ impl Hands {
             }
             "take_back" => take_back(&s, &me, &a).await,
             "undo_chef_change" => self.undo_chef_change(&a).await,
+            "remember" => self.remember(&s, &a).await,
             "nominate_successor" => {
                 let why = text_of(tool, "reason", a.reason.as_deref())?;
                 let agent = a.agent.clone().ok_or("nominate_successor needs an agent")?;
@@ -485,6 +482,37 @@ impl Hands {
                 .await,
         );
         Ok(format!("task {id} goes on{on}"))
+    }
+
+    /// The models, what each agent takes in, and how the agents did so far.
+    async fn list_models(&self) -> Result<String, String> {
+        let catalog = self.catalog.as_ref().ok_or("no model list here")?;
+        let mut out = crate::catalog::describe(&catalog.current().await);
+        out.push_str(&catalog.describe_capabilities());
+        if let Some(memory) = &self.memory {
+            out.push_str(&memory.of_agents());
+        }
+        Ok(out)
+    }
+
+    /// `remember`: keeps a lesson about the conversation's project, or about a task's, in
+    /// place of the one OpenChef wrote for it (#334).
+    async fn remember(&self, s: &Service, a: &Args) -> Result<String, String> {
+        const TOOL: &str = "remember";
+        let text = text_of(TOOL, "text", a.text.as_deref())?;
+        let memory = self.memory.as_ref().ok_or("there is no memory here")?;
+        if a.task.is_some() {
+            let id = task_of(TOOL, a)?;
+            let root = s.get(&id).await.map_err(|e| e.to_string())?.task.repo_root;
+            memory.remember(&root, Some(&id), &text).await?;
+        } else {
+            let id = a
+                .conversation
+                .ok_or("remember needs a conversation or a task")?;
+            let (c, _) = s.conversation(id, 0).await.map_err(|e| e.to_string())?;
+            memory.remember(&c.folder, None, &text).await?;
+        }
+        Ok("remembered for this project".to_owned())
     }
 
     /// D-126: puts a folder back as it was before Chef's last turn that changed it.

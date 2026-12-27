@@ -16,6 +16,7 @@ mod clis;
 mod env;
 mod gc;
 mod lock;
+mod memory;
 mod notify;
 mod policy;
 mod projects;

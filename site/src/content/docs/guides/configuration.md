@@ -109,6 +109,18 @@ work and is never Chef. The names are the ones your agents run on: `claude`, `co
 default = false         # sandbox mode for new tasks; change it with /sandbox
 ```
 
+## Chef's memory
+
+```toml
+[memory]
+enabled = true          # false: nothing is written or read
+```
+
+Finished tasks leave short lessons about their projects for the next plan, and Chef knows
+how each agent did and what you usually allow. `/memory` in the TUI and
+[`openchef memory`](../../reference/cli/#openchef-memory) show it, forget it and turn it on
+or off. It stays on your computer.
+
 ## Debate limits
 
 Override the review depth per importance, and the turn budget of a task:
