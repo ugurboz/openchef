@@ -103,12 +103,26 @@ const VERIFY_SHELL: &str = if cfg!(windows) {
     "`/bin/sh`"
 };
 
-/// The planner's instructions for a goal.
+/// Where a sandboxed task's checks may write, as the planner is told.
+const VERIFY_TEMP: &str = if cfg!(windows) { "%TEMP%" } else { "$TMPDIR" };
+
+/// The planner's instructions for a goal; `confined` when the task's checks run in the
+/// OS sandbox.
 #[must_use]
-pub fn planner_prompt(goal: &str, verify: Option<&str>) -> String {
+pub fn planner_prompt(goal: &str, verify: Option<&str>, confined: bool) -> String {
     let verify = verify.map_or_else(String::new, |v| {
         format!("\nThe user's verification command for the whole task is `{v}`; give each step the narrowest command that proves it, or this one.\n")
     });
+    let sandbox = if confined {
+        format!(
+            "- `verify` runs in the operating system's sandbox: it can write only in the \
+             repository and under {VERIFY_TEMP}, not elsewhere (a path such as `/tmp` written \
+             in a test is refused), and it cannot start a sandbox itself. Look for tests that \
+             need more and leave exactly those out with the test runner's own filter.\n"
+        )
+    } else {
+        String::new()
+    };
     format!(
         "You are the planner. Read the repository (you cannot change anything) and split the goal \
          below into 1 to {MAX_STEPS} steps that other agents will implement one after another, \
@@ -126,6 +140,7 @@ pub fn planner_prompt(goal: &str, verify: Option<&str>) -> String {
            whose code they test, or check that step another way.\n\
          - Name in `verify` only programs this machine has: look each one up first \
            (Python may be `python3` or `python`; use the one found).\n\
+         {sandbox}\
          - `importance`: low (cheap to get wrong), normal, high (needs the strongest agents), \
            critical (security, data loss, money).\n\
          - Prefer fewer, smaller steps; never more than {MAX_STEPS}.\n\
@@ -296,7 +311,7 @@ mod tests {
     /// whose own shell is PowerShell writes a command `cmd.exe` can run.
     #[test]
     fn the_planner_hears_the_verify_shell() {
-        let prompt = planner_prompt("goal", None);
+        let prompt = planner_prompt("goal", None, false);
         let shell = if cfg!(windows) { "cmd.exe" } else { "/bin/sh" };
         assert!(prompt.contains(shell), "{prompt}");
         assert!(prompt.contains("not a script"), "{prompt}");
@@ -306,12 +321,27 @@ mod tests {
     /// `python3` exists; it now looks programs up and is shown no Python spelling.
     #[test]
     fn the_planner_names_only_installed_programs() {
-        let prompt = planner_prompt("goal", None);
+        let prompt = planner_prompt("goal", None, false);
         assert!(
             prompt.contains("only programs this machine has"),
             "{prompt}"
         );
         assert!(!prompt.contains("python -m"), "{prompt}");
+    }
+
+    /// Seen live: planners put tests that write to `/tmp` or start a sandbox into the
+    /// checks of a sandboxed task, and each such step stopped until Chef changed them.
+    #[test]
+    fn the_planner_hears_where_a_sandboxed_check_may_write() {
+        let host = planner_prompt("goal", None, false);
+        assert!(!host.contains("sandbox"), "{host}");
+        let confined = planner_prompt("goal", None, true);
+        let temp = if cfg!(windows) { "%TEMP%" } else { "$TMPDIR" };
+        assert!(
+            confined.contains("runs in the operating system's sandbox") && confined.contains(temp),
+            "{confined}"
+        );
+        assert!(confined.contains("- `importance`: low"), "{confined}");
     }
 
     fn step() -> serde_json::Value {
