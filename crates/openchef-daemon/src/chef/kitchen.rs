@@ -357,17 +357,20 @@ pub(super) fn label(a: &Agent) -> String {
 
 /// How many of a conversation's last messages a new session reads (D-089).
 const MEMORY_MESSAGES: u32 = 30;
+/// How far back the user's newest message is looked for: a job of hours has many of
+/// Chef's own after it.
+const USER_WITHIN: u32 = 500;
 /// How many characters of each message it reads.
 const MEMORY_CHARS: usize = 400;
 /// How many of the project's latest tasks it reads.
 const MEMORY_TASKS: usize = 10;
 
 /// The start of the user's newest message in `conversation`.
-async fn user_wrote(
+pub(super) async fn user_wrote(
     s: &openchef_engine::service::Service,
     conversation: Option<i64>,
 ) -> Option<String> {
-    let (_, messages) = s.conversation(conversation?, MEMORY_MESSAGES).await.ok()?;
+    let (_, messages) = s.conversation(conversation?, USER_WITHIN).await.ok()?;
     let last = messages
         .iter()
         .rev()

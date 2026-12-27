@@ -4502,6 +4502,25 @@ async fn set_project_starts_a_new_conversation_there() {
     d.rig.chef.stop().await;
 }
 
+/// Seen live: after hours of work with nobody there, Chef reported in English to a user
+/// who writes Turkish. The digest shows their words however much Chef wrote since.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_users_words_are_found_behind_chefs_own() {
+    let d = Desk::open().await;
+    let said = d.s.user_said(&d.task.repo_root, None, "bunu bitir").await;
+    let id = said.unwrap().0.id;
+    for n in 0..40 {
+        d.s.chef_said(id, &format!("step {n} is done"), Vec::new())
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        super::user_wrote(&d.s, Some(id)).await.as_deref(),
+        Some("bunu bitir")
+    );
+    d.rig.chef.stop().await;
+}
+
 /// D-126, D-133: Chef's role says it works as Claude Code does, with the user's own setup
 /// and under their mode, and manages the other CLIs as its subagents: big work as tasks,
 /// split without being asked, each result read; read-only while the user is away, with its

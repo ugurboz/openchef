@@ -1027,7 +1027,8 @@ impl Actor {
             }
             if self.asked_to_tell.insert(task.to_string()) {
                 self.want(format!(
-                    "the user has not heard how task {task} ended: tell them with say"
+                    "the user has not heard how task {task} ended: tell them with say, \
+                     in the language they write in"
                 ));
                 self.untold.push(task);
             } else {
