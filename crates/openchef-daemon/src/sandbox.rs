@@ -33,6 +33,8 @@ pub(crate) struct Sandboxes {
 /// A policy with the environment variables it needs.
 pub(crate) struct Confinement {
     pub(crate) confine: Confine,
+    /// What `confine` enforces, with its paths resolved.
+    policy: Policy,
     pub(crate) env: Vec<(String, String)>,
 }
 
@@ -60,6 +62,11 @@ pub(crate) fn always_confined(runtime: &str) -> bool {
         Some(AgentCli::OpenCode | AgentCli::Cursor | AgentCli::CursorDated) | None => true,
         Some(AgentCli::Claude | AgentCli::Codex | AgentCli::Agy) => false,
     }
+}
+
+/// Whether a session of `t` on `runtime` starts in OpenChef's sandbox.
+pub(crate) fn confined(t: &Task, runtime: &str) -> bool {
+    t.backend == openchef_core::Backend::Sandbox || always_confined(runtime)
 }
 
 /// The owner of `home`: names Claude's per-user temp directory without `unsafe`.
@@ -130,10 +137,25 @@ impl Sandboxes {
     ) -> Result<Confinement, String> {
         // Resolve once, so a bad path fails the session before any process starts.
         let policy = policy.canonical().map_err(|e| e.to_string())?;
-        let exe = self.exe.clone();
+        let (exe, enforced) = (self.exe.clone(), policy.clone());
         let confine: Confine =
-            Arc::new(move |spec| wrap(&policy, spec, &exe).map_err(|e| e.to_string()));
-        Ok(Confinement { confine, env })
+            Arc::new(move |spec| wrap(&enforced, spec, &exe).map_err(|e| e.to_string()));
+        Ok(Confinement {
+            confine,
+            policy,
+            env,
+        })
+    }
+
+    /// What must run before a session can start confined (#717).
+    pub(crate) fn preparation(self) -> openchef_engine::PrepareSandbox {
+        Arc::new(move |t, agent| {
+            if !confined(t, &agent.runtime) {
+                return Ok(None);
+            }
+            let policy = self.session(t, &agent.runtime)?.policy;
+            openchef_sandbox::prepare(&policy, &self.exe).map_err(|e| e.to_string())
+        })
     }
 
     /// The confinement of an agent session of `t` on `runtime`: the task's policy plus
