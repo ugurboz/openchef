@@ -9,6 +9,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use time::OffsetDateTime;
 
+use crate::winshell::WindowsShell;
 use crate::{
     ApprovalRequest, Decision, EventBody, Failure, FailureKind, QuotaSignal, QuotaWindow,
     RequestKind, SessionRef, TurnResult, Usage,
@@ -33,8 +34,7 @@ pub(crate) fn normalized(name: &str, input: &Value) -> (String, Value) {
     let mut input = input.clone();
     // A call without a script keeps none: the evaluator asks for an empty command.
     if let Some(script) = input["command"].as_str() {
-        let quoted = script.replace('\'', r"'\''");
-        input["command"] = json!(format!("powershell.exe -Command '{quoted}'"));
+        input["command"] = json!(WindowsShell::PowerShell.command(script));
     }
     ("Bash".to_owned(), input)
 }

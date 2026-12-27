@@ -3560,3 +3560,24 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
 - **Consequences:** an update brings the track record and the answers of the last 90 days at
   once; lessons begin with the next finished task. Words, not meaning, find a lesson: a goal
   in another language than its lessons finds few. Recall by meaning is phase 2.
+
+## D-147 — On Windows the rules know which shell an ACP agent uses
+*2026-12-28 · İbo · extends D-072, D-129, D-144*
+
+- **Context:** the rules read a command as bash. On Windows agy, OpenCode and Gemini CLI run
+  PowerShell and Qwen Code runs `cmd.exe`, so a command could hold more than the rules saw:
+  `echo \; rm b.txt` is one `echo` in bash and two commands in PowerShell, and
+  `echo 'a & del b.txt'` is two commands in cmd.
+- **Decision:** on Windows the ACP adapter hands a command on in the shell that runs it.
+  - agy, OpenCode, Gemini CLI: `powershell.exe -Command '…'`, as for Codex and Claude.
+  - Qwen Code: `cmd.exe /d /s /c '…'`. It is read as bash with every `\` kept. A command
+    with `%`, `!`, `^`, `'`, `#`, `;`, `\"`, `((`, `[[` or a line break is known only at run
+    time, so it asks; deny rules still meet the commands in it.
+  - Any other ACP agent, Cursor CLI too: `unknown-shell -c '…'`, which names no program. It is
+    known before run time only when bash, cmd and PowerShell read the same commands in it.
+- **OpenCode's shell** can come from the user's configuration or from `SHELL`, which Git Bash
+  sets. OpenChef's own configuration sets `powershell` on Windows, over both.
+- **Consequences:** more commands ask on Windows, for example a redirection for agy and
+  OpenCode, and quotes with `'` for Qwen Code. The user sees the shell in the request. A check
+  from the approved plan is no longer recognised as such there, as for Claude and Codex.
+  macOS and Linux stay as they are.
