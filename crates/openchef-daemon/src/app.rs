@@ -482,6 +482,7 @@ fn build(
     // One name for the shadows, which the policies keep private (D-049).
     engine.shadow_root.clone_from(&paths.shadow);
     engine.debate = cfg.debate.clone();
+    engine.keep_finished = cfg.retention.days == 0;
     engine.confine_verify = Some(Arc::new(move |t: &Task| sandboxes.verify(t)));
     engine.check_verify = Some(crate::verify::check(
         &policies,

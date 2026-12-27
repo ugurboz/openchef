@@ -36,6 +36,7 @@ pub(crate) fn task_view(
         "request": openchef_engine::service::cut(&t.prompt, DIGEST_ANSWER),
         "started_by": if started_by_chef(&d.chef) { "chef" } else { "user" },
         "workspace": t.workspace.to_string(),
+        "sandboxed": t.backend == openchef_core::Backend::Sandbox,
         "status": t.status.to_string(),
         "reason": t.reason,
         "step": step,

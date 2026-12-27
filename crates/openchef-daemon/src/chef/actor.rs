@@ -140,9 +140,12 @@ pub(super) struct Actor {
     /// The messages whose conversation heard that Chef's turns keep failing, so each is
     /// told once, until a turn answers (#598).
     pub(super) told_failing: BTreeSet<i64>,
-    /// Chef works away from its home agent (a successor or a ladder step); the
-    /// conversations hear when it is back (D-063).
-    pub(super) away: bool,
+    /// The home agent Chef left for a successor or a ladder step; the conversations
+    /// hear when it is back (D-063).
+    pub(super) left: Option<String>,
+    /// Who took over after more than one failed turn in a row: told when it answers, as
+    /// with no network every agent fails in turn.
+    pub(super) heir: Option<String>,
     /// The conversations the user spoke in lately, newest last: where Chef's own lines
     /// (who took over, when it continues) go.
     pub(super) talked: Vec<i64>,
@@ -760,11 +763,15 @@ impl Actor {
                     self.summary = self.status.note.clone();
                 }
                 self.successor_open = Some(open);
+                if let Some(from) = &self.agent {
+                    self.left.get_or_insert_with(|| from.name.clone());
+                }
                 self.switch(agent);
                 self.status.successor = None;
-                self.away = true;
-                for c in &self.talked {
-                    self.kitchen.announce_takeover(*c, line.clone());
+                if self.failures > 1 {
+                    self.heir = Some(line);
+                } else {
+                    self.tell_takeover(&line);
                 }
                 true
             }
@@ -829,7 +836,13 @@ impl Actor {
         }
     }
 
-    /// Remembers that the user spoke in `conversation`.
+    /// Who is Chef now, in every conversation spoken in lately.
+    fn tell_takeover(&self, line: &str) {
+        for c in &self.talked {
+            self.kitchen.announce_takeover(*c, line.to_owned());
+        }
+    }
+
     /// The newest user message names the conversation Chef handles now; a session
     /// of another conversation gives way to a new one in its project (D-089, D-113).
     fn follow(&mut self, said: &[crate::chat::Said]) {
@@ -876,6 +889,7 @@ impl Actor {
         self.acting.as_ref().map(|a| a.conversation)
     }
 
+    /// Remembers that the user spoke in `conversation`.
     pub(super) fn heard_in(&mut self, conversation: i64) {
         self.talked.retain(|c| *c != conversation);
         self.talked.push(conversation);
@@ -908,16 +922,32 @@ impl Actor {
             return None;
         }
         let why = format!("{} has {:.0} % left", agent.pool, free * 100.0);
-        if agent == home && self.away {
-            self.away = false;
-            self.tell(&format!("{} is back as Chef.", agent.name));
-            if let Some(from) = &self.agent {
-                self.kitchen
-                    .moved(ChefMoveKind::BackHome, from, &agent, &why);
+        let from = self.agent.clone();
+        self.heir = None;
+        if agent == home {
+            let back = self.left.take().is_some_and(|n| n == agent.name);
+            // Not the one Chef left: the router has another home for it now.
+            let other = from.as_ref().is_some_and(|f| f.name != agent.name);
+            if back || other {
+                let (kind, line) = if back {
+                    (
+                        ChefMoveKind::BackHome,
+                        format!("{} is back as Chef.", agent.name),
+                    )
+                } else {
+                    (
+                        ChefMoveKind::Successor,
+                        format!("{} is Chef now: {why}.", agent.name),
+                    )
+                };
+                self.tell_takeover(&line);
+                if let Some(from) = &from {
+                    self.kitchen.moved(kind, from, &agent, &why);
+                }
             }
-        } else if agent != home {
-            self.away = true;
-            if let Some(from) = &self.agent {
+        } else {
+            self.left.get_or_insert(home.name);
+            if let Some(from) = &from {
                 self.kitchen
                     .moved(ChefMoveKind::LadderStep, from, &agent, &why);
             }
@@ -997,7 +1027,8 @@ impl Actor {
             }
             if self.asked_to_tell.insert(task.to_string()) {
                 self.want(format!(
-                    "the user has not heard how task {task} ended: tell them with say"
+                    "the user has not heard how task {task} ended: tell them with say, \
+                     in the language they write in"
                 ));
                 self.untold.push(task);
             } else {
@@ -1115,6 +1146,9 @@ impl Actor {
         }
         match done.note {
             Ok(note) => {
+                if let Some(line) = self.heir.take() {
+                    self.tell_takeover(&line);
+                }
                 if reached.stopped {
                     self.stopped(telling);
                 } else {

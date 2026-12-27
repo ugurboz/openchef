@@ -419,6 +419,43 @@ async fn an_untold_outcome_reaches_the_user() {
     r.chef.stop().await;
 }
 
+/// The retry limit is for a task that is stuck (seen live: the first and the last step of
+/// one task stopped on the same broken check, and a third stop was the user's).
+#[test]
+fn a_verified_step_gives_the_retries_back() {
+    use openchef_core::StepStatus::{Failed, Verified};
+    let at = |s: i64| time::OffsetDateTime::from_unix_timestamp(s).unwrap();
+    let step = |index, status, t| openchef_core::Step {
+        task_id: "0123456789".parse().unwrap(),
+        index,
+        title: "s".into(),
+        prompt: "p".into(),
+        files: Vec::new(),
+        verify: None,
+        importance: openchef_core::Importance::Normal,
+        status,
+        retries: 0,
+        verified_commit: None,
+        updated_at: at(t),
+    };
+    let did = |t, tool: &str, message: &str| openchef_store::ChefActionRow {
+        at: at(t),
+        agent: "opus".into(),
+        tool: tool.into(),
+        message: message.into(),
+    };
+    let done = [
+        did(10, "retry", "again: a"),
+        did(20, "retry", "again: b"),
+        did(40, "retry", "again: c"),
+        did(41, "retry", "refused: no"),
+        did(42, "say", "hello"),
+    ];
+    assert_eq!(super::hands::tried(&[step(1, Failed, 50)], &done), 3);
+    let steps = [step(1, Verified, 30), step(2, Failed, 50)];
+    assert_eq!(super::hands::tried(&steps, &done), 1);
+}
+
 /// A Chef that answers in plain text instead of with `say` still answers the user (seen
 /// live: GPT, after Claude's limit); one that used `say` is not heard twice.
 #[tokio::test(flavor = "multi_thread")]
@@ -907,6 +944,45 @@ async fn an_empty_pool_hands_chef_to_its_successor() {
     r.chef.stop().await;
 }
 
+/// With no network every agent fails in turn, and Chef goes from one to the next (seen
+/// live: eleven "took over" lines in an hour). After the first move the conversation
+/// hears only of the agent that answers.
+#[tokio::test(flavor = "multi_thread")]
+async fn moves_that_lead_to_no_answer_are_not_told() {
+    let r = rig(Settings {
+        recheck: Duration::from_secs(60),
+        ..settings(60, 60)
+    });
+    *r.heir.lock().unwrap() = Ok(chef_agent("gem", "gemini"));
+    let takeovers = |told: &[(i64, String)]| -> Vec<String> {
+        told.iter()
+            .filter_map(|(_, t)| t.split_once(" took over").map(|(n, _)| n.to_owned()))
+            .collect()
+    };
+    let (told, before) = (Arc::clone(&r.told), Arc::new(Mutex::new(Vec::new())));
+    let seen = Arc::clone(&before);
+    r.fake.push([
+        failing(),
+        failing(),
+        Turn::editing("hello", move |_| {
+            *seen.lock().unwrap() = takeovers(&told.lock().unwrap());
+            Ok(())
+        }),
+    ]);
+    r.chef.said(said(41, 7, "/p", "hello?")).await;
+    r.until("the first move", |s| {
+        s.agent.as_ref().is_some_and(|a| a.name == "gem")
+    })
+    .await;
+    *r.heir.lock().unwrap() = Ok(chef_agent("gpt", "chatgpt"));
+    r.until("an answer", |s| s.note.as_deref() == Some("hello"))
+        .await;
+    assert_eq!(*before.lock().unwrap(), ["gem (opus)"], "the second move");
+    let told = r.told.lock().unwrap().clone();
+    assert_eq!(takeovers(&told), ["gem (opus)", "gpt (opus)"], "{told:?}");
+    r.chef.stop().await;
+}
+
 /// The successor that takes over for a message in another project works there, not in
 /// the project Chef leaves, and is not told the other conversation's summary.
 #[tokio::test(flavor = "multi_thread")]
@@ -1064,6 +1140,56 @@ async fn failing_turns_are_told_once_and_the_message_is_kept() {
     r.until("answered", |s| s.note.as_deref() == Some("back"))
         .await;
     assert_eq!(r.told.lock().unwrap().len(), 2, "nothing more to tell");
+    r.chef.stop().await;
+}
+
+/// The router picks another home for Chef as pools drain (seen live: after a step down the
+/// ladder the user read "gemini is back as Chef", who never was; without one, nothing).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_home_is_told_as_a_takeover() {
+    let r = rig(settings(600, 600));
+    r.fake
+        .push((0..8).map(|i| Turn::completed(format!("t{i}"))));
+    let ask = async |text: &str, turns: u32| {
+        let said = crate::chat::Said {
+            id: 41,
+            conversation: 4,
+            folder: "/p".into(),
+            text: text.into(),
+            choices: crate::chat::Choices::default(),
+            name: None,
+        };
+        r.chef.said(said).await;
+        r.until(text, |s| s.turns >= turns && s.state == "idle")
+            .await;
+    };
+    ask("one", 1).await;
+    // A step down the ladder, then another agent is home.
+    *r.room.lock().unwrap() = (Health::Green, 0.10);
+    ask("two", 2).await;
+    *r.room.lock().unwrap() = (Health::Green, 0.72);
+    *r.agent.lock().unwrap() = chef_agent("gem", "google");
+    ask("three", 3).await;
+    // The first one again, with no step down in between.
+    *r.agent.lock().unwrap() = chef_agent("chef", "claude-max");
+    ask("four", 4).await;
+    let told: Vec<String> = r.told.lock().unwrap().iter().map(|t| t.1.clone()).collect();
+    assert_eq!(
+        told,
+        [
+            "gem is Chef now: google has 72 % left.",
+            "chef is Chef now: claude-max has 72 % left.",
+        ]
+    );
+    let kinds: Vec<ChefMoveKind> = r.moves.lock().unwrap().iter().map(|m| m.0).collect();
+    assert_eq!(
+        kinds,
+        [
+            ChefMoveKind::LadderStep,
+            ChefMoveKind::Successor,
+            ChefMoveKind::Successor,
+        ]
+    );
     r.chef.stop().await;
 }
 
@@ -4373,6 +4499,25 @@ async fn set_project_starts_a_new_conversation_there() {
     let theirs = memory.find("other conversations").unwrap();
     let task = memory.find(d.task.id.as_str());
     assert!(task.is_some_and(|t| t > theirs), "{memory}");
+    d.rig.chef.stop().await;
+}
+
+/// Seen live: after hours of work with nobody there, Chef reported in English to a user
+/// who writes Turkish. The digest shows their words however much Chef wrote since.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_users_words_are_found_behind_chefs_own() {
+    let d = Desk::open().await;
+    let said = d.s.user_said(&d.task.repo_root, None, "bunu bitir").await;
+    let id = said.unwrap().0.id;
+    for n in 0..40 {
+        d.s.chef_said(id, &format!("step {n} is done"), Vec::new())
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        super::user_wrote(&d.s, Some(id)).await.as_deref(),
+        Some("bunu bitir")
+    );
     d.rig.chef.stop().await;
 }
 

@@ -1580,6 +1580,7 @@ mod tests {
         .unwrap();
         let mut app = crate::App {
             link: crate::Link::Up,
+            tasks: vec![plan.task.clone()],
             ..crate::App::default()
         };
         app.modal = Some(crate::Modal::Plan {
@@ -1589,6 +1590,8 @@ mod tests {
             choice: 0,
             note: crate::input::Line::default(),
         });
+        // The first tick may come before the key: it closes the box of a plan that waits no more.
+        sender.send(Msg::Tick).await.unwrap();
         sender
             .send(Msg::Key(crossterm::event::KeyCode::Char('2').into()))
             .await

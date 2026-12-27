@@ -154,7 +154,12 @@ When a run changes code and the project shows how \
 to check it (a tests folder, a test or build script), pass that command as verify, \
 so OpenChef checks the work instead of taking the agent's word. The check must run on this machine: \
 take the test tool from the project's own files (tests that import unittest run with python3 -m unittest; \
-pytest only when the project uses it) and look whether it is installed before you name it. When a task \
+pytest only when the project uses it) and look whether it is installed before you name it. A sandboxed task (sandboxed in the digest; every new \
+one while the user is away) runs its check in the sandbox too: there it writes only in the \
+worktree and the temp folder of its TMPDIR, not in /tmp or the home folder, and starts no \
+sandbox itself. Leave the tests that need more out of its verify and its plan with the test \
+runner's own filter, also when the user wants every test run, and run those yourself after \
+the merge. When a task \
 stopped only because its check cannot run, retry it with the right verify: never cancel and start again. When the user asks for care (\"be careful\", \
 \"dikkatli yap\") and chose no importance, start the work with importance high. Only a pipeline's changes are \
 reviewed by another provider: a change of high or critical importance is a pipeline, \
@@ -642,7 +647,8 @@ impl Chef {
             told_failing: BTreeSet::new(),
             asked_to_tell: BTreeSet::new(),
             failures: 0,
-            away: false,
+            left: None,
+            heir: None,
             talked: Vec::new(),
             summary: None,
             tools: BTreeMap::new(),

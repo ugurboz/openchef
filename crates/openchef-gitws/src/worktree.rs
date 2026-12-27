@@ -429,6 +429,45 @@ impl Worktree {
         Ok(out)
     }
 
+    /// The folders of dependencies, caches and build output here: named as such and
+    /// ignored whole by git, so a build makes them again. `git clean` with these names
+    /// takes other ignored folders too.
+    ///
+    /// # Errors
+    ///
+    /// When git fails.
+    pub async fn build_output(&self) -> Result<Vec<PathBuf>, Error> {
+        let out = self
+            .git
+            .run(
+                &self.path,
+                None,
+                &[
+                    "status",
+                    "--porcelain=v1",
+                    "-z",
+                    "--ignored=matching",
+                    "--untracked-files=all",
+                ],
+            )
+            .await?;
+        Ok(out
+            .split(|b| *b == 0)
+            .filter_map(|entry| std::str::from_utf8(entry).ok()?.strip_prefix("!! "))
+            .filter(|dir| {
+                let name = dir.trim_end_matches('/').rsplit('/').next().unwrap_or(dir);
+                dir.ends_with('/')
+                    && crate::shadow::DEFAULT_EXCLUDES
+                        .iter()
+                        .any(|e| e.strip_suffix('/') == Some(name))
+                    && name != ".git"
+                    && name != CONTROL_DIR
+            })
+            .map(|dir| dir.trim_end_matches('/').split('/').collect::<PathBuf>())
+            .map(|dir| self.path.join(dir))
+            .collect())
+    }
+
     /// Whether a `.gitignore` is among the uncommitted changes (new ones included).
     async fn ignore_rules_changed(&self) -> Result<bool, Error> {
         let out = self

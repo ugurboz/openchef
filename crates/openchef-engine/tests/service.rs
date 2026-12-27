@@ -801,6 +801,56 @@ async fn gc_removes_a_task_another_task_brought_in() {
     stop(&s).await;
 }
 
+/// Writes `out.txt` and leaves build output beside it, as a build in the worktree does.
+fn built(dir: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(dir.join("target/debug")).map_err(|e| e.to_string())?;
+    std::fs::write(dir.join("target/debug/big.o"), "x").map_err(|e| e.to_string())?;
+    std::fs::write(dir.join(".gitignore"), "target/\n").map_err(|e| e.to_string())?;
+    write_file(dir)
+}
+
+/// Seen live: six finished tasks of a Rust project held 41 GB of build output after four
+/// hours. Merged work loses it at once, other finished tasks after a day; the rest of
+/// the worktree stays. With `[retention] days = 0` everything does.
+#[tokio::test(flavor = "multi_thread")]
+async fn finished_tasks_lose_their_build_output() {
+    use openchef_engine::service::GcOptions;
+    use std::sync::atomic::Ordering;
+    let mut e = env().await;
+    let (ahead, clock) = e.clocked().await;
+    let s = e.service_deps(|d| d.engine.now = Some(Arc::clone(&clock)));
+    let done = async |s: &Service| {
+        e.claude.push([Turn::editing("done", built)]);
+        let t = s.run(e.run("Add out.txt")).await.unwrap();
+        e.wait_status(&t.id, TaskStatus::Done).await;
+        (
+            t.id.clone(),
+            e.store.task(&t.id).await.unwrap().worktree.unwrap(),
+        )
+    };
+    let (_open, open_wt) = done(&s).await;
+    let (merged, merged_wt) = done(&s).await;
+    assert!(merged_wt.join("target").exists());
+    s.merge(&merged).await.unwrap();
+    wait_for(async || !merged_wt.join("target").exists()).await;
+    assert!(merged_wt.join("out.txt").exists());
+
+    let gc = |dry_run| {
+        s.gc(GcOptions {
+            days: 30,
+            keep_costs: 20,
+            dry_run,
+        })
+    };
+    assert!(gc(false).await.unwrap().removed.is_empty(), "not a day old");
+    ahead.store(2, Ordering::SeqCst);
+    assert_eq!(gc(true).await.unwrap().removed, [open_wt.join("target")]);
+    assert!(open_wt.join("target").exists(), "a dry run removed");
+    gc(false).await.unwrap();
+    assert!(!open_wt.join("target").exists() && open_wt.join("out.txt").exists());
+    stop(&s).await;
+}
+
 /// Work a deferred turn added after the task that resolved its conflict had begun is in
 /// no later resolution either: it is not merged, and `gc` keeps it.
 #[tokio::test(flavor = "multi_thread")]
@@ -2636,20 +2686,28 @@ async fn review_round_limit_commits_with_open_findings() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_skipped_round_takes_the_implementers_word_too() {
     let e = env().await;
-    // The critique, the first review and its fix turn; the second round has none left.
-    let s = e.service_deps(|d| d.engine.debate.max_turns_per_task = Some(3));
+    // The critique, the first review and its fix turn; the second round has none left, as
+    // the last one is the audit's.
+    let s = e.service_deps(|d| d.engine.debate.max_turns_per_task = Some(4));
     let id = high_pipeline(&e, &s).await;
     e.claude.push([
         Turn::editing("done", write_file),
         writing("FIXED F1\nI could not get to F2.", "two"),
     ]);
-    e.codex.push([Turn::completed(review_answer(&[
-        ("F1", "blocker", Some("out.txt")),
-        ("F2", "major", Some("out.txt")),
-    ]))]);
+    e.codex.push([
+        Turn::completed(review_answer(&[
+            ("F1", "blocker", Some("out.txt")),
+            ("F2", "major", Some("out.txt")),
+        ])),
+        Turn::completed(review_answer(&[])),
+    ]);
     let _a = s.approve(&id).await.unwrap();
     e.wait_status(&id, TaskStatus::Done).await;
-    assert_eq!(e.codex.turns().len(), 2, "the critique and one review");
+    assert_eq!(
+        e.codex.turns().len(),
+        3,
+        "the critique, a review, the audit"
+    );
     let status: Vec<(String, String)> = e
         .store
         .findings(&id)
@@ -4156,6 +4214,33 @@ async fn audit_events(s: &Service, id: &TaskId) -> Vec<(String, String)> {
             )
         })
         .collect()
+}
+
+/// The steps' reviews leave the last turn of the budget to the audit (seen live: 3 of 11
+/// tasks were merged with no look at the whole, their steps had spent it all).
+#[tokio::test(flavor = "multi_thread")]
+async fn the_steps_leave_a_debate_turn_for_the_audit() {
+    use openchef_core::AttemptRole::{Audit, Review};
+    let e = env().await;
+    let s = e.service_deps(|d| d.engine.debate.max_turns_per_task = Some(4));
+    let id = audited_pipeline(&e, &s, &[("a", None), ("b", None), ("c", None)]).await;
+    e.claude.push([writes("a"), writes("b"), writes("c")]);
+    e.codex
+        .push((0..4).map(|_| Turn::completed(review_answer(&[]))));
+    let _approved = s.approve(&id).await.unwrap();
+    e.wait_status(&id, TaskStatus::Done).await;
+    let judged: Vec<_> = e
+        .store
+        .attempts(&id)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|a| a.agent == "gpt" && a.role != openchef_core::AttemptRole::Council)
+        .map(|a| (a.role, a.step_index))
+        .collect();
+    assert_eq!(judged, [(Review, 1), (Review, 2), (Audit, 0)]);
+    assert_eq!(e.store.debate_turns(&id).await.unwrap(), 4);
+    stop(&s).await;
 }
 
 /// An auditor without a valid answer leaves its place to the next provider.

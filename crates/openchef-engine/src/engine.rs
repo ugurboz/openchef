@@ -133,6 +133,8 @@ pub struct Config {
     pub user_home: Option<PathBuf>,
     /// `~/.openchef/sessions`.
     pub session_root: PathBuf,
+    /// `[retention] days = 0`: nothing a finished task left is removed.
+    pub keep_finished: bool,
     /// Limits.
     pub limits: Limits,
     /// Debate depth and budget (§7.5, D-040).
@@ -169,6 +171,7 @@ impl Config {
             shadow_root: home.join("shadow"),
             user_home: std::env::home_dir(),
             session_root: home.join("sessions"),
+            keep_finished: false,
             limits: Limits::default(),
             debate: openchef_core::Debate::default(),
             pool_exhausted: None,

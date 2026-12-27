@@ -485,6 +485,39 @@ async fn capture_patch_and_reset() {
     assert!(!wt.path.join("gone.txt").exists(), "deletion not in patch");
 }
 
+/// Only what git ignores whole and what is named as build output: a build makes it again,
+/// and nothing else in the folder may go.
+#[tokio::test]
+async fn build_output_is_only_what_a_build_makes_again() {
+    let mut f = new_repo().await;
+    let (wt, _base) = new_worktree(&mut f).await;
+    write(
+        &wt.path.join(".gitignore"),
+        "target/\nnode_modules/\nout/\n.env\n",
+    );
+    for made in ["target/debug/o", "web/node_modules/x/i.js"] {
+        write(&wt.path.join(made), "made");
+    }
+    for own in [
+        "out/target.csv",
+        ".env",
+        "build/deploy.sh",
+        "a b/target/s.rs",
+    ] {
+        write(&wt.path.join(own), "own");
+    }
+    must(&f.git, &wt.path, &["add", "-f", "a b/target/s.rs"]).await;
+    let mut found = wt.build_output().await.unwrap();
+    found.sort();
+    assert_eq!(
+        found,
+        [
+            wt.path.join("target"),
+            wt.path.join("web").join("node_modules")
+        ]
+    );
+}
+
 #[tokio::test]
 async fn state_identifies_content() {
     let mut f = new_repo().await;

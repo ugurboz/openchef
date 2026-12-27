@@ -89,6 +89,15 @@ impl Service {
         }
         .map_err(git)?;
         t.base_branch = onto;
+        if matches!(merged, Merged::FastForward(_) | Merged::Merge(_))
+            && !self.inner.engine.cfg.keep_finished
+        {
+            let task = t.clone();
+            // Gigabytes take a while; what fails goes with the daily prune.
+            drop(tokio::spawn(async move {
+                super::gc::builds(&task, false, &mut GcReport::default()).await;
+            }));
+        }
         Ok((t, Some(merged)))
     }
 

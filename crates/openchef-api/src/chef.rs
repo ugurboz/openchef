@@ -233,7 +233,7 @@ pub fn chef_tools() -> Vec<serde_json::Value> {
         ),
         tool(
             "retry",
-            "Have a task that needs attention or waits for quota go on from its work so far. text tells the agent exactly what went wrong and what to do; it sees no finding ids, so spell the open findings out; agent, or model (from list_models), moves the task there. verify: only when the check itself cannot run here or is wrong (a test tool that is not installed); it takes that check's place, never an easier one for work that fails. At most twice per task.",
+            "Have a task that needs attention or waits for quota go on from its work so far. text tells the agent exactly what went wrong and what to do; it sees no finding ids, so spell the open findings out; agent, or model (from list_models), moves the task there. verify: only when the check itself cannot run here or is wrong (a test tool that is not installed); it takes that check's place, never an easier one for work that fails. At most twice until the next step is verified.",
             json!({ "consent": answered, "task": { "type": "string" }, "text": { "type": "string" }, "agent": { "type": "string" }, "model": { "type": "string" }, "verify": { "type": "string" }, "reason": reason }),
             &["task", "text", "reason"],
         ),
@@ -352,7 +352,7 @@ fn office_tools() -> Vec<serde_json::Value> {
         tool(
             "say",
             "Say something to the user in a conversation: answers, a plan you present, a result. `about` links the task it concerns; present a plan with it before you approve it. `name` names the conversation, as a chat title: 2-6 words in the user's language, given in your first answer and again only when the work clearly changes. `answers`: when the text ends with one question that has short answers (yes/no, a choice of approaches), give them (at most 4, each at most 40 characters, in the user's language); the user clicks one or types their own.",
-            json!({ "conversation": { "type": "integer" }, "text": { "type": "string" }, "about": { "type": "string" }, "name": { "type": "string" }, "answers": { "type": "array", "items": { "type": "string" }, "maxItems": 4 } }),
+            json!({ "conversation": { "type": "integer" }, "text": { "type": "string", "description": "In the language of the user's newest message." }, "about": { "type": "string" }, "name": { "type": "string" }, "answers": { "type": "array", "items": { "type": "string" }, "maxItems": 4 } }),
             &["conversation", "text"],
         ),
         tool(

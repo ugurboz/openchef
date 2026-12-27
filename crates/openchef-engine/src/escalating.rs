@@ -82,8 +82,9 @@ impl Run<'_> {
         if let Some(pin) = self.task.user_pin() {
             return Ok(Err(format!("the task is pinned to {pin}")));
         }
-        if !self.debate_left(self.steps[i].index).await? {
-            return Ok(Err(self.budget_reason()));
+        // The step's last chance before the user: it may take the audit's turn too.
+        if !self.debate_left(0).await? {
+            return Ok(Err(self.budget_reason(0)));
         }
         let mut step = self.steps[i].clone();
         step.importance = Importance::Critical;
@@ -130,8 +131,8 @@ impl Run<'_> {
         self.publish(ev);
         let failed =
             |detail: String| format!("{reason}; the escalation to {} {detail}", agent.name);
-        if !self.spend_debate_turn(index).await? {
-            let why = failed(format!("did not run: {}", self.budget_reason()));
+        if !self.spend_debate_turn(0).await? {
+            let why = failed(format!("did not run: {}", self.budget_reason(0)));
             return self.give_up(i, &a, None, &why).await;
         }
         let mut live = match self.open_session(&a, agent, None, None, 1).await {

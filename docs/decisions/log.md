@@ -991,6 +991,10 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   parks the task like any step; the debate budget pays for the audit review; the
   report shows audit blockers next to the fix step's commit rather than claiming them
   fixed, because no second review confirms them.
+- **Amended (2026-12-27):** the steps leave the last debate turn to the audit; only an
+  escalation may take it. In two long trials 3 of 11 tasks were merged with no look at
+  the whole, because their steps' reviews had spent the budget.
+
 ## D-043 — TUI: an Elm-style client with a connection actor and an input thread
 *2026-11-30 · R6.1 · key list superseded by D-047*
 
@@ -2588,6 +2592,12 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   fewer details (no event log). Uncommitted changes left in the worktree of a task that
   was cancelled are not checked: a branch with no file change counts as merged.
 
+- **Amended (2026-12-27):** the build output in a finished task's worktrees goes much
+  sooner: at once when its work is merged, else after a day. Six finished tasks of a Rust
+  project held 41 GB of it after four hours. Only folders that git ignores whole and
+  that are named as dependencies, caches or build output (the shadow's exclude list) go,
+  as a build makes them again; `days = 0` keeps them too.
+
 ## D-100 — Chef only reads the user's folders; every change is a task
 *2026-12-14 · maintainer decision · amends D-089*
 
@@ -2812,7 +2822,9 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
     CLI that is only full is waited for. Escalation and `reassign` are free to leave it.
   - Chef's tool `retry`: a task that needs attention or waits for quota goes on from its
     work so far, with the reason it stopped and Chef's instructions, on another agent or
-    model when Chef names one. Twice per task; after that Chef tells the user.
+    model when Chef names one. Twice with no step verified in between; after that Chef
+    tells the user (2026-12-27: it was twice per task, which a long task used up on steps
+    that had nothing to do with each other).
   - When a task stopped or ended and Chef's turn ends without a `say`, the turn's text is
     said in the task's conversation.
   - Chef's texts to agents may be 4000 characters; a reason stays at 500.

@@ -14,6 +14,9 @@ use super::{Error, Service};
 /// budget reads this month's spend.
 const ROWS_AT_LEAST: Duration = Duration::days(31);
 
+/// How long the build output of a task whose work is not merged stays.
+const BUILDS_FOR: Duration = Duration::days(1);
+
 /// What [`Service::gc`] prunes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GcOptions {
@@ -42,7 +45,8 @@ impl Service {
     /// Prunes what the done, failed and cancelled tasks older than `o.days` left behind:
     /// their event logs, shadows and turns, Chef's actions on them, and their worktrees
     /// once the work is merged or changed nothing; plus chat messages, step costs, spend
-    /// and Chef's moves from before the window (at least 31 days).
+    /// and Chef's moves from before the window (at least 31 days). The build output in the
+    /// worktrees of the others goes a day after they finished.
     ///
     /// # Errors
     ///
@@ -81,6 +85,11 @@ impl Service {
                 worktrees(t, landed, o.dry_run, &mut report).await;
             }
         }
+        for t in &self.inner.store.finished_before(now - BUILDS_FOR).await? {
+            if !report.tasks.contains(&t.id) {
+                builds(t, o.dry_run, &mut report).await;
+            }
+        }
         let rows_before = before.min(now - ROWS_AT_LEAST);
         report.rows = self
             .inner
@@ -99,12 +108,11 @@ fn remove(dir: &Path, dry_run: bool) -> Result<(), String> {
     std::fs::remove_dir_all(dir).map_err(|e| format!("remove {}: {e}", dir.display()))
 }
 
-/// Removes `t`'s worktree and its team steps' (`<task>.step-N`, D-041) with their
-/// branches, when its work is merged or changed nothing; a repository that is gone
-/// holds nothing to merge into, so its leftover folders go.
-async fn worktrees(t: &Task, landed: bool, dry_run: bool, report: &mut GcReport) {
-    let Some(main) = t.worktree.clone() else {
-        return;
+/// `t`'s worktree and its team steps' (`<task>.step-N`, D-041) that exist, with their
+/// branches.
+fn folders(t: &Task) -> Vec<(PathBuf, String)> {
+    let Some(main) = t.worktree.clone().filter(|_| t.workspace == Workspace::Git) else {
+        return Vec::new();
     };
     let id = t.id.as_str();
     let mut all = vec![(main.clone(), format!("openchef/{id}"))];
@@ -120,9 +128,45 @@ async fn worktrees(t: &Task, landed: bool, dry_run: bool, report: &mut GcReport)
         }
     }
     all.retain(|(path, _)| path.exists());
+    all
+}
+
+/// Removes the build output in the worktrees of the finished task `t`: a build makes it
+/// again, and in a large project it is gigabytes per task. The rest of them stays.
+pub(super) async fn builds(t: &Task, dry_run: bool, report: &mut GcReport) {
+    let all = folders(t);
     if all.is_empty() {
         return;
     }
+    let Ok(repo) = Repo::open(&t.repo_root).await else {
+        return;
+    };
+    for (path, branch) in all {
+        let found = match repo.open_worktree(&path, &branch).await {
+            Ok(wt) => wt.build_output().await,
+            Err(e) => Err(e),
+        };
+        // One that git cannot read is the prune's to report.
+        for dir in found.unwrap_or_default() {
+            let to_go = dir.clone();
+            let gone = tokio::task::spawn_blocking(move || remove(&to_go, dry_run)).await;
+            match gone {
+                Ok(Ok(())) => report.removed.push(dir),
+                Ok(Err(why)) => report.kept.push((t.id.clone(), why)),
+                Err(e) => report.kept.push((t.id.clone(), e.to_string())),
+            }
+        }
+    }
+}
+
+/// Removes `t`'s worktrees with their branches, when its work is merged or changed
+/// nothing; a repository that is gone holds nothing to merge into, so its leftover
+/// folders go.
+async fn worktrees(t: &Task, landed: bool, dry_run: bool, report: &mut GcReport) {
+    let all = folders(t);
+    let (Some((main, _)), id) = (all.first().cloned(), t.id.as_str()) else {
+        return;
+    };
     let Ok(repo) = Repo::open(&t.repo_root).await else {
         for (path, _) in all {
             match remove(&path, dry_run) {
