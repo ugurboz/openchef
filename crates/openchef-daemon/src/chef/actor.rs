@@ -172,6 +172,8 @@ pub(super) struct Actor {
     /// What Chef should know at its next turn, which they do not start: requests the
     /// user overruled (D-068).
     pub(super) notes: Vec<String>,
+    /// What the heartbeat counts from: Chef's last turn, or the start of the work when
+    /// Chef had been idle for longer than a heartbeat.
     pub(super) last_turn: Option<Instant>,
     /// When Chef last checked whether to move to another agent.
     pub(super) rechecked: Option<Instant>,
@@ -374,6 +376,12 @@ impl Actor {
         match ev.kind {
             EventKind::AttemptStarted => {
                 if let Some(a) = ev.attempt {
+                    let idle = self
+                        .last_turn
+                        .is_none_or(|t| t.elapsed() >= self.settings.heartbeat);
+                    if self.attempts.is_empty() && idle {
+                        self.last_turn = Some(Instant::now());
+                    }
                     let agent = ev.agent.clone().unwrap_or_default();
                     self.attempts.insert(a, (ev.task.to_string(), place, agent));
                 }

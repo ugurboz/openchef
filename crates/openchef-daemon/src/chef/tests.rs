@@ -833,6 +833,20 @@ async fn waiting_for_a_decision_is_not_a_stall() {
     r.chef.stop().await;
 }
 
+/// The heartbeat counts from the start of the work when Chef had been idle: work that
+/// has only just begun has nothing to look at yet.
+#[tokio::test(flavor = "multi_thread")]
+async fn work_that_just_began_gets_no_heartbeat() {
+    let r = rig(settings(4, 600));
+    r.fake
+        .push((0..3).map(|i| Turn::completed(format!("note {i}"))));
+    r.publish(EventKind::AttemptStarted, Some(9));
+    tokio::time::sleep(Duration::from_millis(2_500)).await;
+    assert_eq!(r.chef.status().await.turns, 0, "{:?}", r.whys.lock());
+    r.until("the heartbeat", |s| s.turns == 1).await;
+    r.chef.stop().await;
+}
+
 /// A task the engine parked after an error of its own says nothing of its attempt: it
 /// runs no more, so no stall is reported and no heartbeat goes on.
 #[tokio::test(flavor = "multi_thread")]
