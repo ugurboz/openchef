@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use anyhow::Context;
 use openchef_api::{
-    ChatGetParams, ChatListParams, ChatSendParams, Client, MessageWire, NOTIFY_CHAT_MESSAGE,
-    friendly,
+    ApprovalListParams, ChatGetParams, ChatListParams, ChatSendParams, Client, MessageWire,
+    NOTIFY_CHAT_MESSAGE, friendly,
 };
 use openchef_config::Paths;
 
@@ -16,11 +16,13 @@ use crate::commands::daemon::{client_runtime, report};
 use crate::commands::tasks::connect;
 use crate::{Deps, exit};
 
-/// How often Chef's state is read while it works on after its first message.
+/// How often Chef's state is read: whether it waits for the user, and whether it still
+/// works after its first message.
 const LOOK: Duration = Duration::from_millis(300);
 
 pub(crate) fn run(
     out: &mut dyn Write,
+    err: &mut dyn Write,
     deps: &Deps,
     paths: &Paths,
     args: &ChatArgs,
@@ -48,7 +50,7 @@ pub(crate) fn run(
             }
             Ok(())
         };
-        let answer = exchange(&mut c, &dir.to_string_lossy(), text, &mut said).await;
+        let answer = exchange(&mut c, &dir.to_string_lossy(), text, &mut said, err).await;
         c.close();
         match answer? {
             Some(m) if args.json => report(out, true, &m, &m.text)?,
@@ -67,6 +69,7 @@ async fn exchange(
     dir: &str,
     text: String,
     said: &mut dyn FnMut(&MessageWire) -> anyhow::Result<()>,
+    err: &mut dyn Write,
 ) -> anyhow::Result<Option<MessageWire>> {
     let api = |e: openchef_api::Error| anyhow::anyhow!(friendly(&e));
     let latest = c
@@ -99,6 +102,7 @@ async fn exchange(
     let mut history: std::collections::VecDeque<MessageWire> = seen.messages.into();
     // Chef's turns when it first answered: one more means that turn is over.
     let mut turns = None;
+    let mut told = std::collections::BTreeSet::new();
     loop {
         if let Some(m) = history.pop_front() {
             if m.conversation != conversation || !answer(&m) {
@@ -107,7 +111,7 @@ async fn exchange(
             if let Some(to) = &m.moved_to {
                 // Chef moved the work to another project (D-089): its answer comes
                 // from the conversation there (#704).
-                writeln!(std::io::stderr(), "{}", m.text)?;
+                writeln!(err, "{}", m.text)?;
                 conversation = to.conversation;
                 let seen = c
                     .chat_watch(&ChatGetParams {
@@ -127,7 +131,11 @@ async fn exchange(
             biased;
             n = c.notification() => n,
             _ = tokio::signal::ctrl_c() => return Ok(None),
-            () = tokio::time::sleep(LOOK), if last.is_some() => {
+            () = tokio::time::sleep(LOOK) => {
+                say_what_waits(c, conversation, &mut told, err).await?;
+                if last.is_none() {
+                    continue;
+                }
                 // A daemon that cannot say how Chef is has given all the answer it has.
                 let over = c.chef().await.map_or(true, |chef| {
                     chef.state != "thinking" || *turns.get_or_insert(chef.turns) != chef.turns
@@ -158,10 +166,32 @@ async fn exchange(
         }
         if m.more {
             // Not the answer: on stderr, so a script's output stays the answer alone.
-            writeln!(std::io::stderr(), "{}", m.text)?;
+            writeln!(err, "{}", m.text)?;
             continue;
         }
         said(&m)?;
         last = Some(m);
     }
+}
+
+/// Says once, on stderr, each request of Chef's own that waits for the user in
+/// `conversation`: without it the command looks hung.
+async fn say_what_waits(
+    c: &Client,
+    conversation: i64,
+    told: &mut std::collections::BTreeSet<i64>,
+    err: &mut dyn Write,
+) -> anyhow::Result<()> {
+    // The answer matters more than this line: a daemon that cannot say is not asked again
+    // before the next look.
+    let Ok(waiting) = c.approvals(&ApprovalListParams::default()).await else {
+        return Ok(());
+    };
+    for a in waiting {
+        if a.conversation == Some(conversation) && !a.chef && told.insert(a.id) {
+            writeln!(err, "{}", crate::render::waits(&a))?;
+            err.flush()?;
+        }
+    }
+    Ok(())
 }
