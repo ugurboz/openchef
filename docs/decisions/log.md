@@ -3488,3 +3488,19 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
 - **Decision:** (a) and (b). `esc` still puts a plan away until `/plan`. `/approvals` opens
   the waiting plan when no request waits, and `openchef approvals` names it.
 - **Consequences:** a request still waits behind its count and its card after a letter.
+
+## D-145 — The Windows sandbox is prepared before the agent starts
+*2026-12-27 · İbo · #717 · amends D-051*
+
+- **Context:** the helper writes an ACE to every file below the paths of a task, then starts
+  the CLI. Claude's 15 s start limit measured both. A walk that is cut off is done again
+  from the start by the next session, so one that needs more than 15 s could never end.
+- **Options:** (a) open the paths in a step of its own before the CLI starts; (b) a longer
+  start limit for sandboxed sessions; (c) leave it until somebody meets it.
+- **Challenge:** (b) only moves the limit, and a CLI that really hangs is noticed later.
+- **Decision:** (a). The engine asks whether an ACE is missing, and if so runs the helper
+  with `--prepare` and waits for it. The step has no time limit; stopping the task kills
+  it. After 2 seconds the task says that the sandbox is being prepared.
+- **Consequences:** the helper still opens what is missing when it starts the CLI, for
+  files that appeared in between. A path counts as open when its root has the ACE, because
+  Windows writes the root last (measured on Windows 11; a test holds it).

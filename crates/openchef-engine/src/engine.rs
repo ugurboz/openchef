@@ -90,6 +90,11 @@ pub type ConfineVerify = Arc<
         + Sync,
 >;
 
+/// The process that must end before `agent`'s next session of a task can start in the
+/// sandbox, or `None` when nothing is to be prepared (#717).
+pub type PrepareSandbox =
+    Arc<dyn Fn(&Task, &Agent) -> Result<Option<openchef_procs::Spec>, String> + Send + Sync>;
+
 /// Decides whether a verification command the planner wrote may run in `task`'s
 /// workspace (#206), with the checks an agent's shell command gets: `Err` says why not,
 /// and the command does not run. It may wait for Chef to decide a critical one (D-094);
@@ -117,6 +122,9 @@ pub struct Config {
     pub router: Arc<dyn Router>,
     /// Session settings per agent and task.
     pub spec_for: SpecFor,
+    /// Prepares the sandbox before a session starts, so that the CLI's start limit
+    /// measures only the CLI; `None` prepares nothing.
+    pub prepare_sandbox: Option<PrepareSandbox>,
     /// The environment of verification commands (see [`crate::verify::minimal_env`]).
     pub verify_env: Vec<(OsString, OsString)>,
     /// The sandbox for a sandboxed task's verification commands, with the variables
@@ -164,6 +172,7 @@ impl Config {
             runtimes,
             router,
             spec_for,
+            prepare_sandbox: None,
             verify_env: Vec::new(),
             confine_verify: None,
             check_verify: None,

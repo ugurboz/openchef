@@ -483,6 +483,7 @@ fn build(
     engine.shadow_root.clone_from(&paths.shadow);
     engine.debate = cfg.debate.clone();
     engine.keep_finished = cfg.retention.days == 0;
+    engine.prepare_sandbox = Some(sandboxes.clone().preparation());
     engine.confine_verify = Some(Arc::new(move |t: &Task| sandboxes.verify(t)));
     engine.check_verify = Some(crate::verify::check(
         &policies,
@@ -619,14 +620,13 @@ impl SessionDeps {
         let policy = self.policies.session(t, role)?;
         let mut env = session_env(&self.env, self.pools.get(&a.pool));
         // OpenCode has no sandbox of its own: its sessions are always confined (D-090).
-        let confine =
-            if t.backend == Backend::Sandbox || crate::sandbox::always_confined(&a.runtime) {
-                let c = self.sandboxes.session(t, &a.runtime)?;
-                env = with_env(env, c.env);
-                Some(c.confine)
-            } else {
-                None
-            };
+        let confine = if crate::sandbox::confined(t, &a.runtime) {
+            let c = self.sandboxes.session(t, &a.runtime)?;
+            env = with_env(env, c.env);
+            Some(c.confine)
+        } else {
+            None
+        };
         Ok(SessionSpec {
             dir: t.worktree.clone().unwrap_or_default(),
             model: None,

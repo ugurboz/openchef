@@ -72,6 +72,27 @@ pub fn wrap(policy: &Policy, spec: Spec, helper: &Path) -> Result<Spec, Error> {
     platform_wrap(&policy.canonical()?, spec, helper)
 }
 
+/// The run of `helper` that opens `policy`'s paths before a confined process starts, or
+/// `None` when nothing is left to open. Only Windows needs it: an ACE is written to every
+/// file below a path, which can take longer than an agent CLI may take to start (#717).
+/// Whoever waits for the run may kill it; the next one starts over.
+///
+/// # Errors
+///
+/// As [`wrap`].
+pub fn prepare(policy: &Policy, helper: &Path) -> Result<Option<Spec>, Error> {
+    #[cfg(windows)]
+    {
+        appcontainer::prepare(&policy.canonical()?, helper)
+    }
+    #[cfg(not(windows))]
+    {
+        // Nothing on disk changes for a session on macOS and Linux.
+        let _ = (policy, helper);
+        Ok(None)
+    }
+}
+
 /// macOS needs no helper: `sandbox-exec` applies the profile.
 #[cfg(target_os = "macos")]
 #[allow(clippy::unnecessary_wraps)] // the same signature on every platform

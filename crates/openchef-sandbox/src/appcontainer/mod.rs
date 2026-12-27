@@ -24,6 +24,7 @@ mod volumes;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
+use openchef_procs::{Spec, Stderr};
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, WAIT_FAILED};
 use windows_sys::Win32::Security::{
     WinCapabilityInternetClientSid, WinCapabilityPrivateNetworkClientServerSid,
@@ -254,6 +255,45 @@ fn open(policy: &Policy) -> Result<Vec<Sid>, Error> {
     Ok(caps)
 }
 
+/// Whether an existing path of `policy` still lacks its inherited ACE. Windows writes the
+/// ACE of a directory after those of everything below it (measured, #717), so a walk that
+/// was cut off is still missing here. The attributes ACEs above are left out: they are
+/// quick, and some directories never take one.
+fn unopened(policy: &Policy) -> Result<bool, Error> {
+    for (path, access) in grants(policy)? {
+        // An ACL that cannot be read counts as missing: the helper then says why.
+        if path.exists()
+            && !acl::has_grant(&path, &capability(access, &path)?, access).unwrap_or(false)
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// The helper's run that only opens `policy`'s paths, if one is needed.
+pub(crate) fn prepare(policy: &Policy, helper: &Path) -> Result<Option<Spec>, Error> {
+    preflight(policy)?;
+    if !unopened(policy)? {
+        return Ok(None);
+    }
+    let json = serde_json::to_string(policy).map_err(|e| Error::Policy(e.to_string()))?;
+    Ok(Some(Spec {
+        program: helper.to_path_buf(),
+        args: vec![
+            crate::HELPER_COMMAND.into(),
+            crate::helper::PREPARE.into(),
+            json.into(),
+        ],
+        dir: None,
+        env: std::env::var_os("SystemRoot")
+            .map(|root| ("SystemRoot".into(), root))
+            .into_iter()
+            .collect(),
+        stderr: Stderr::Piped,
+    }))
+}
+
 /// Removes the ACEs the sandbox added for `policy`'s paths.
 pub(crate) fn release(policy: &Policy) -> Result<(), Error> {
     let grants = grants(policy)?;
@@ -455,7 +495,18 @@ fn long_work_dir() -> Option<PathBuf> {
 }
 
 /// The helper: open the policy's paths, run the command confined, exit with its code.
+/// With `--prepare <json>` it only opens the paths.
 pub(crate) fn run_helper(args: &[OsString]) -> Result<std::convert::Infallible, Error> {
+    if let [flag, json] = args
+        && flag == crate::helper::PREPARE
+    {
+        let policy: Policy = json
+            .to_str()
+            .and_then(|j| serde_json::from_str(j).ok())
+            .ok_or_else(|| Error::Helper("usage: __sandbox --prepare <json>".into()))?;
+        open(&policy.canonical()?)?;
+        std::process::exit(0);
+    }
     let (given, cmd) = crate::helper::parse_raw(args)?;
     // `wrap` sent canonical paths: a link refused now appeared since.
     let policy = given.canonical()?;
@@ -634,6 +685,26 @@ mod tests {
             !g.iter().any(|(p, _)| p.starts_with(state.join("link"))),
             "a junction's target was granted: {g:?}"
         );
+    }
+
+    /// #717: a new path needs a walk; an opened one does not, nor does a missing one.
+    #[test]
+    fn only_a_path_without_its_ace_is_unopened() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let ws = dir.path().join("ws");
+        std::fs::create_dir_all(&ws).unwrap_or_else(|e| panic!("{e}"));
+        let policy = Policy {
+            home: dir.path().to_path_buf(),
+            writable: vec![ws.clone()],
+            readable: vec![dir.path().join("missing")],
+            ..Policy::default()
+        };
+        let unopened = || super::unopened(&policy).unwrap_or_else(|e| panic!("{e}"));
+        assert!(unopened(), "a new path");
+        super::open(&policy).unwrap_or_else(|e| panic!("{e}"));
+        assert!(!unopened(), "its ACE is there");
+        super::release(&policy).unwrap_or_else(|e| panic!("{e}"));
+        assert!(unopened(), "released");
     }
 
     #[test]
