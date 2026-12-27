@@ -451,7 +451,7 @@ impl Run<'_> {
         let mut lost: Option<(i64, String, String)> = None;
         loop {
             if !self.debate_left(index).await? {
-                self.review_finished(index, None, None, "skipped", &self.budget_reason());
+                self.review_finished(index, None, None, "skipped", &self.budget_reason(index));
                 return Ok(Round::Skipped);
             }
             let routed = self
@@ -597,7 +597,7 @@ impl Run<'_> {
         let (mut kind, mut msg) = (TurnKind::Prompt, prompt.to_owned());
         for turn in 0..2 {
             if judge.spends && !self.spend_debate_turn(index).await? {
-                return Ok(Err(self.budget_reason()));
+                return Ok(Err(self.budget_reason(index)));
             }
             let Some(l) = live.as_mut() else {
                 return Err(Error::Session(format!("the {} has no session", judge.what)));

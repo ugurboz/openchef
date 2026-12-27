@@ -77,7 +77,7 @@ impl Run<'_> {
         // An arbiter that cannot start or rule makes room for the next one.
         let (arbiter, verdicts) = loop {
             if !self.debate_left(index).await? {
-                self.arbitration_finished(index, None, None, "skipped", &self.budget_reason());
+                self.arbitration_finished(index, None, None, "skipped", &self.budget_reason(index));
                 return Ok(Ruled::Done);
             }
             let arbiter = match self.route_arbiter(i, &avoid) {

@@ -4,8 +4,9 @@
 
 use std::sync::atomic::Ordering;
 
-use openchef_core::{DebateDepth, Importance};
+use openchef_core::{DebateDepth, Importance, Kind};
 
+use crate::audit;
 use crate::engine::{Error, Run};
 
 /// The depth of one debate (a council, a step's review) as it goes: its importance
@@ -58,14 +59,26 @@ impl Run<'_> {
         true
     }
 
-    /// The task's debate budget: `[debate] max_turns_per_task`, else 2 × steps + 4.
-    fn budget(&self) -> u32 {
-        self.e.cfg.debate.budget(self.debate_steps)
+    /// The debate turns work at `step` may use of the task's budget (`[debate]
+    /// max_turns_per_task`, else 2 × steps + 4): the steps leave the last one to the
+    /// integration audit when there will be one (D-042).
+    fn budget(&self, step: u32) -> u32 {
+        let all = self.e.cfg.debate.budget(self.debate_steps);
+        let audited = self.task.kind == Kind::Pipeline
+            && self
+                .depth(Level::new(audit::importance(&self.task, &self.steps)))
+                .audit;
+        if step > 0 && all > 1 && audited {
+            all - 1
+        } else {
+            all
+        }
     }
 
-    /// Whether the task may still spend a debate turn; says once when it may not.
+    /// Whether the task may still spend a debate turn at `step` (0: outside the steps);
+    /// says once when it may not.
     pub(crate) async fn debate_left(&self, step: u32) -> Result<bool, Error> {
-        let left = self.store().debate_turns(&self.task.id).await? < self.budget();
+        let left = self.store().debate_turns(&self.task.id).await? < self.budget(step);
         if !left {
             self.budget_used_up(step);
         }
@@ -77,7 +90,7 @@ impl Run<'_> {
     pub(crate) async fn spend_debate_turn(&self, step: u32) -> Result<bool, Error> {
         let spent = self
             .store()
-            .spend_debate_turn(&self.task.id, self.budget())
+            .spend_debate_turn(&self.task.id, self.budget(step))
             .await?;
         if !spent {
             self.budget_used_up(step);
@@ -86,8 +99,14 @@ impl Run<'_> {
     }
 
     /// Why a debate turn was not run, for notices and skipped events.
-    pub(crate) fn budget_reason(&self) -> String {
-        format!("debate budget used up ({} turns)", self.budget())
+    pub(crate) fn budget_reason(&self, step: u32) -> String {
+        let (all, own) = (self.budget(0), self.budget(step));
+        let kept = if own < all {
+            ", the last kept for the audit"
+        } else {
+            ""
+        };
+        format!("debate budget used up ({all} turns{kept})")
     }
 
     fn budget_used_up(&self, step: u32) {
@@ -97,7 +116,7 @@ impl Run<'_> {
                 None,
                 format!(
                     "{}; further reviews, critiques and fixes are skipped",
-                    self.budget_reason()
+                    self.budget_reason(step)
                 ),
             );
         }

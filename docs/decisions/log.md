@@ -991,6 +991,10 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   parks the task like any step; the debate budget pays for the audit review; the
   report shows audit blockers next to the fix step's commit rather than claiming them
   fixed, because no second review confirms them.
+- **Amended (2026-12-27):** the steps leave the last debate turn to the audit; only an
+  escalation may take it. In two long trials 3 of 11 tasks were merged with no look at
+  the whole, because their steps' reviews had spent the budget.
+
 ## D-043 — TUI: an Elm-style client with a connection actor and an input thread
 *2026-11-30 · R6.1 · key list superseded by D-047*
 

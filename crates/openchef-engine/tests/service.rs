@@ -2636,20 +2636,28 @@ async fn review_round_limit_commits_with_open_findings() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_skipped_round_takes_the_implementers_word_too() {
     let e = env().await;
-    // The critique, the first review and its fix turn; the second round has none left.
-    let s = e.service_deps(|d| d.engine.debate.max_turns_per_task = Some(3));
+    // The critique, the first review and its fix turn; the second round has none left, as
+    // the last one is the audit's.
+    let s = e.service_deps(|d| d.engine.debate.max_turns_per_task = Some(4));
     let id = high_pipeline(&e, &s).await;
     e.claude.push([
         Turn::editing("done", write_file),
         writing("FIXED F1\nI could not get to F2.", "two"),
     ]);
-    e.codex.push([Turn::completed(review_answer(&[
-        ("F1", "blocker", Some("out.txt")),
-        ("F2", "major", Some("out.txt")),
-    ]))]);
+    e.codex.push([
+        Turn::completed(review_answer(&[
+            ("F1", "blocker", Some("out.txt")),
+            ("F2", "major", Some("out.txt")),
+        ])),
+        Turn::completed(review_answer(&[])),
+    ]);
     let _a = s.approve(&id).await.unwrap();
     e.wait_status(&id, TaskStatus::Done).await;
-    assert_eq!(e.codex.turns().len(), 2, "the critique and one review");
+    assert_eq!(
+        e.codex.turns().len(),
+        3,
+        "the critique, a review, the audit"
+    );
     let status: Vec<(String, String)> = e
         .store
         .findings(&id)
@@ -4156,6 +4164,33 @@ async fn audit_events(s: &Service, id: &TaskId) -> Vec<(String, String)> {
             )
         })
         .collect()
+}
+
+/// The steps' reviews leave the last turn of the budget to the audit (seen live: 3 of 11
+/// tasks were merged with no look at the whole, their steps had spent it all).
+#[tokio::test(flavor = "multi_thread")]
+async fn the_steps_leave_a_debate_turn_for_the_audit() {
+    use openchef_core::AttemptRole::{Audit, Review};
+    let e = env().await;
+    let s = e.service_deps(|d| d.engine.debate.max_turns_per_task = Some(4));
+    let id = audited_pipeline(&e, &s, &[("a", None), ("b", None), ("c", None)]).await;
+    e.claude.push([writes("a"), writes("b"), writes("c")]);
+    e.codex
+        .push((0..4).map(|_| Turn::completed(review_answer(&[]))));
+    let _approved = s.approve(&id).await.unwrap();
+    e.wait_status(&id, TaskStatus::Done).await;
+    let judged: Vec<_> = e
+        .store
+        .attempts(&id)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|a| a.agent == "gpt" && a.role != openchef_core::AttemptRole::Council)
+        .map(|a| (a.role, a.step_index))
+        .collect();
+    assert_eq!(judged, [(Review, 1), (Review, 2), (Audit, 0)]);
+    assert_eq!(e.store.debate_turns(&id).await.unwrap(), 4);
+    stop(&s).await;
 }
 
 /// An auditor without a valid answer leaves its place to the next provider.

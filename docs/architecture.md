@@ -620,7 +620,8 @@ above the table.
   are not admitted are skipped and recorded ("skipped for quota"); a blocker fix waits
   for quota like any implement turn (`waiting_quota`).
 - **Budget:** `[debate] max_turns_per_task` (default 2 × steps + 4) caps all review,
-  council and fix turns of one task together.
+  council and fix turns of one task together. The steps leave the last turn to the
+  integration audit; only an escalation may take it.
 
 ---
 
