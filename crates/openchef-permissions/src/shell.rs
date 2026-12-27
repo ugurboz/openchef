@@ -21,6 +21,7 @@ use brush_parser::{Parser, ParserOptions};
 
 use crate::Error;
 
+mod cmd;
 mod powershell;
 
 use powershell::WinShell;
@@ -466,7 +467,7 @@ impl Walker {
             // A PowerShell script that splits is judged command by command in its own
             // syntax, where `\` is a separator: the script read as one word, with the
             // outer shell's `\"` kept, is no path (#586).
-            if powershell_commands(&s).is_none() {
+            if powershell_commands(&s).is_none() && cmd::script(&s.args).is_none() {
                 s.reads.extend(readings);
             }
             if s.args.first().is_some_and(|n| is_declaration(n)) {
@@ -622,6 +623,9 @@ impl Walker {
     /// commands (D-072); any other use of a Windows shell is only known at run time, so
     /// no "don't ask again" rule names the interpreter.
     fn windows_shell(&self, mut s: Simple) -> Result<Vec<Simple>, Error> {
+        if let Some(found) = self.read_by_cmd(&s).or_else(|| self.read_by_any(&s)) {
+            return Ok(found);
+        }
         let Some(inner) = powershell_commands(&s) else {
             s.dynamic = true;
             return Ok(vec![s]);
@@ -640,6 +644,59 @@ impl Walker {
             }
         }
         Ok(out)
+    }
+
+    /// The commands of `cmd.exe /d /s /c '<script>'` (D-147). The script is read as bash
+    /// with every `\` kept, as cmd keeps it. Where cmd would still read it another way,
+    /// its commands are known only at run time; refusing rules meet them all the same.
+    fn read_by_cmd(&self, s: &Simple) -> Option<Vec<Simple>> {
+        let script = cmd::script(&s.args)?;
+        let mut found = self.script(&script.replace('\\', r"\\"), s)?;
+        for c in &mut found {
+            c.dynamic |= !cmd::reads_as_bash(script);
+        }
+        Some(found)
+    }
+
+    /// The commands of `unknown-shell -c '<script>'` (D-147): known before run time only
+    /// when bash, cmd and PowerShell read the script alike.
+    fn read_by_any(&self, s: &Simple) -> Option<Vec<Simple>> {
+        let [shell, option, script] = s.args.as_slice() else {
+            return None;
+        };
+        if shell != "unknown-shell" || option != "-c" {
+            return None;
+        }
+        let mut found = self.script(script, s)?;
+        let by_powershell = powershell::split(script).and_then(|cmds| {
+            let mut out = Vec::new();
+            for mut c in cmds {
+                if c.args[0] == "Set-Location" {
+                    "cd".clone_into(&mut c.args[0]);
+                }
+                out.extend(self.unwrap(c).ok()?);
+            }
+            Some(out)
+        });
+        let alike = !script.contains('\\')
+            && cmd::reads_as_bash(script)
+            && by_powershell.is_some_and(|p| p == found);
+        for c in &mut found {
+            c.dynamic |= !alike;
+        }
+        Some(found)
+    }
+
+    /// The commands bash sees in `script`, which the shell `s` runs, with `s`'s
+    /// redirections. `None` when there are none or it cannot be parsed: `s` then asks.
+    fn script(&self, script: &str, s: &Simple) -> Option<Vec<Simple>> {
+        let mut found = split_depth(script, self.depth + 1).ok()?;
+        for c in &mut found {
+            c.dynamic |= s.dynamic;
+            c.writes.extend(s.writes.iter().cloned());
+            c.reads.extend(s.reads.iter().cloned());
+        }
+        (!found.is_empty()).then_some(found)
     }
 
     /// Records a redirection target as a write or read (Go `redirects`).
