@@ -2812,7 +2812,9 @@ where they name Go packages or types, read the matching crate (`internal/<x>` â†
     CLI that is only full is waited for. Escalation and `reassign` are free to leave it.
   - Chef's tool `retry`: a task that needs attention or waits for quota goes on from its
     work so far, with the reason it stopped and Chef's instructions, on another agent or
-    model when Chef names one. Twice per task; after that Chef tells the user.
+    model when Chef names one. Twice with no step verified in between; after that Chef
+    tells the user (2026-12-27: it was twice per task, which a long task used up on steps
+    that had nothing to do with each other).
   - When a task stopped or ended and Chef's turn ends without a `say`, the turn's text is
     said in the task's conversation.
   - Chef's texts to agents may be 4000 characters; a reason stays at 500.

@@ -233,7 +233,7 @@ pub fn chef_tools() -> Vec<serde_json::Value> {
         ),
         tool(
             "retry",
-            "Have a task that needs attention or waits for quota go on from its work so far. text tells the agent exactly what went wrong and what to do; it sees no finding ids, so spell the open findings out; agent, or model (from list_models), moves the task there. verify: only when the check itself cannot run here or is wrong (a test tool that is not installed); it takes that check's place, never an easier one for work that fails. At most twice per task.",
+            "Have a task that needs attention or waits for quota go on from its work so far. text tells the agent exactly what went wrong and what to do; it sees no finding ids, so spell the open findings out; agent, or model (from list_models), moves the task there. verify: only when the check itself cannot run here or is wrong (a test tool that is not installed); it takes that check's place, never an easier one for work that fails. At most twice until the next step is verified.",
             json!({ "consent": answered, "task": { "type": "string" }, "text": { "type": "string" }, "agent": { "type": "string" }, "model": { "type": "string" }, "verify": { "type": "string" }, "reason": reason }),
             &["task", "text", "reason"],
         ),

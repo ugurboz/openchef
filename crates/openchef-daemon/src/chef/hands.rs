@@ -10,7 +10,8 @@ pub(super) const MAX_REASON: usize = 500;
 /// The longest text Chef may give an agent: exact instructions do not fit a reason.
 const MAX_TEXT: usize = 4_000;
 
-/// How often Chef has one stopped task tried again before it is the user's (D-108).
+/// How often Chef has a stopped task tried again, with no step done since, before it is
+/// the user's (D-108).
 const MAX_RETRIES: usize = 2;
 
 /// Carries out Chef's tool calls after checking them (D-046): every call names a
@@ -420,6 +421,23 @@ fn moves(a: &Args) -> bool {
         .any(|v| v.as_deref().is_some_and(|v| !v.trim().is_empty()))
 }
 
+/// How often Chef had the task tried again since its last step was verified: a long task
+/// that stops on several steps is not one that is stuck.
+pub(super) fn tried(
+    steps: &[openchef_core::Step],
+    done: &[openchef_store::ChefActionRow],
+) -> usize {
+    let verified = steps
+        .iter()
+        .filter(|s| s.status == openchef_core::StepStatus::Verified)
+        .map(|s| s.updated_at)
+        .max();
+    done.iter()
+        .filter(|c| c.tool == "retry" && !c.message.starts_with("refused: "))
+        .filter(|c| verified.is_none_or(|v| c.at > v))
+        .count()
+}
+
 impl Hands {
     /// `retry` (D-108): a task that stopped goes on with Chef's advice, on another agent
     /// when Chef names one.
@@ -428,15 +446,12 @@ impl Hands {
         let id = task_of(TOOL, a)?;
         let why = text_of(TOOL, "reason", a.reason.as_deref())?;
         let advice = text_of(TOOL, "text", a.text.as_deref())?;
-        let done = s.get(&id).await.map_err(|e| e.to_string())?.chef;
-        let tried = done
-            .iter()
-            .filter(|c| c.tool == TOOL && !c.message.starts_with("refused: "))
-            .count();
+        let d = s.get(&id).await.map_err(|e| e.to_string())?;
+        let tried = tried(&d.steps, &d.chef);
         if tried >= MAX_RETRIES {
             return Err(format!(
-                "task {id} was already tried again {tried} times: tell the user with say what \
-                 is wrong and what you suggest"
+                "task {id} was already tried again {tried} times and no step was done since: \
+                 tell the user with say what is wrong and what you suggest"
             ));
         }
         let pick = match self.chef_model(a, None).await? {

@@ -419,6 +419,43 @@ async fn an_untold_outcome_reaches_the_user() {
     r.chef.stop().await;
 }
 
+/// The retry limit is for a task that is stuck (seen live: the first and the last step of
+/// one task stopped on the same broken check, and a third stop was the user's).
+#[test]
+fn a_verified_step_gives_the_retries_back() {
+    use openchef_core::StepStatus::{Failed, Verified};
+    let at = |s: i64| time::OffsetDateTime::from_unix_timestamp(s).unwrap();
+    let step = |index, status, t| openchef_core::Step {
+        task_id: "0123456789".parse().unwrap(),
+        index,
+        title: "s".into(),
+        prompt: "p".into(),
+        files: Vec::new(),
+        verify: None,
+        importance: openchef_core::Importance::Normal,
+        status,
+        retries: 0,
+        verified_commit: None,
+        updated_at: at(t),
+    };
+    let did = |t, tool: &str, message: &str| openchef_store::ChefActionRow {
+        at: at(t),
+        agent: "opus".into(),
+        tool: tool.into(),
+        message: message.into(),
+    };
+    let done = [
+        did(10, "retry", "again: a"),
+        did(20, "retry", "again: b"),
+        did(40, "retry", "again: c"),
+        did(41, "retry", "refused: no"),
+        did(42, "say", "hello"),
+    ];
+    assert_eq!(super::hands::tried(&[step(1, Failed, 50)], &done), 3);
+    let steps = [step(1, Verified, 30), step(2, Failed, 50)];
+    assert_eq!(super::hands::tried(&steps, &done), 1);
+}
+
 /// A Chef that answers in plain text instead of with `say` still answers the user (seen
 /// live: GPT, after Claude's limit); one that used `say` is not heard twice.
 #[tokio::test(flavor = "multi_thread")]
