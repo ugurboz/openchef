@@ -1454,7 +1454,10 @@ fn a_loop_is_not_remembered_by_a_made_up_name() {
         rules("for f in a b; do npm test; done 2>&1"),
         ["Bash(npm test:*)"]
     );
-    assert!(rules("for f in a b; do echo hi; done > out.txt").is_empty());
+    assert_eq!(
+        rules("for f in a b; do echo hi; done > out.txt"),
+        Vec::<String>::new()
+    );
 }
 
 /// Codex names the folder a command runs in: its paths are read from there.

@@ -2577,6 +2577,20 @@ mod tests {
         assert!(p.iter().all(|c| c.effort != "none eligible"), "{p:?}");
     }
 
+    /// Chef starts at one effort in every column, and the matrix shows that one (#704).
+    #[test]
+    fn preview_shows_the_effort_chef_starts_with() {
+        let cfg = config(Strategy::Ordered);
+        let r = QuotaRouter::new(&cfg, Arc::new(FakeQuota::default()) as Arc<dyn QuotaSource>);
+        let started = r.chef().unwrap().effort.unwrap().to_string();
+        let shown = r.preview(
+            &openchef_config::Models::default(),
+            &[openchef_config::Target::Chef],
+        );
+        assert_eq!(shown.len(), 3);
+        assert!(shown.iter().all(|x| x.effort == started), "{shown:?}");
+    }
+
     #[test]
     fn preview_shows_what_each_cell_resolves_to() {
         use openchef_config::{Column, Pin, Target};
@@ -2598,10 +2612,6 @@ mod tests {
         ];
         let p = r.preview(&models, &targets);
         assert_eq!(p.len(), 9, "three columns by three rows");
-        // Chef starts at one effort in every column, and the matrix shows that one (#704).
-        let started = r.chef().unwrap().effort.unwrap().to_string();
-        let shown: Vec<_> = p.iter().filter(|x| x.target == "chef").collect();
-        assert!(shown.iter().all(|x| x.effort == started), "{shown:?}");
         // Each row's column in use: the plan's own for `auto`, else the profile's.
         let plan = |a: &str| {
             let pool = &cfg.pools[&cfg.agents[a].pool];
