@@ -642,7 +642,7 @@ impl Chef {
             told_failing: BTreeSet::new(),
             asked_to_tell: BTreeSet::new(),
             failures: 0,
-            away: false,
+            left: None,
             talked: Vec::new(),
             summary: None,
             tools: BTreeMap::new(),

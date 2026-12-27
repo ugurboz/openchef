@@ -140,9 +140,9 @@ pub(super) struct Actor {
     /// The messages whose conversation heard that Chef's turns keep failing, so each is
     /// told once, until a turn answers (#598).
     pub(super) told_failing: BTreeSet<i64>,
-    /// Chef works away from its home agent (a successor or a ladder step); the
-    /// conversations hear when it is back (D-063).
-    pub(super) away: bool,
+    /// The home agent Chef left for a successor or a ladder step; the conversations
+    /// hear when it is back (D-063).
+    pub(super) left: Option<String>,
     /// The conversations the user spoke in lately, newest last: where Chef's own lines
     /// (who took over, when it continues) go.
     pub(super) talked: Vec<i64>,
@@ -760,9 +760,11 @@ impl Actor {
                     self.summary = self.status.note.clone();
                 }
                 self.successor_open = Some(open);
+                if let Some(from) = &self.agent {
+                    self.left.get_or_insert_with(|| from.name.clone());
+                }
                 self.switch(agent);
                 self.status.successor = None;
-                self.away = true;
                 for c in &self.talked {
                     self.kitchen.announce_takeover(*c, line.clone());
                 }
@@ -908,16 +910,33 @@ impl Actor {
             return None;
         }
         let why = format!("{} has {:.0} % left", agent.pool, free * 100.0);
-        if agent == home && self.away {
-            self.away = false;
-            self.tell(&format!("{} is back as Chef.", agent.name));
-            if let Some(from) = &self.agent {
-                self.kitchen
-                    .moved(ChefMoveKind::BackHome, from, &agent, &why);
+        let from = self.agent.clone();
+        if agent == home {
+            let back = self.left.take().is_some_and(|n| n == agent.name);
+            // Not the one Chef left: the router has another home for it now.
+            let other = from.as_ref().is_some_and(|f| f.name != agent.name);
+            if back || other {
+                let (kind, line) = if back {
+                    (
+                        ChefMoveKind::BackHome,
+                        format!("{} is back as Chef.", agent.name),
+                    )
+                } else {
+                    (
+                        ChefMoveKind::Successor,
+                        format!("{} is Chef now: {why}.", agent.name),
+                    )
+                };
+                for c in &self.talked {
+                    self.kitchen.announce_takeover(*c, line.clone());
+                }
+                if let Some(from) = &from {
+                    self.kitchen.moved(kind, from, &agent, &why);
+                }
             }
-        } else if agent != home {
-            self.away = true;
-            if let Some(from) = &self.agent {
+        } else {
+            self.left.get_or_insert(home.name);
+            if let Some(from) = &from {
                 self.kitchen
                     .moved(ChefMoveKind::LadderStep, from, &agent, &why);
             }

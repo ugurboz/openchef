@@ -1104,6 +1104,56 @@ async fn failing_turns_are_told_once_and_the_message_is_kept() {
     r.chef.stop().await;
 }
 
+/// The router picks another home for Chef as pools drain (seen live: after a step down the
+/// ladder the user read "gemini is back as Chef", who never was; without one, nothing).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_home_is_told_as_a_takeover() {
+    let r = rig(settings(600, 600));
+    r.fake
+        .push((0..8).map(|i| Turn::completed(format!("t{i}"))));
+    let ask = async |text: &str, turns: u32| {
+        let said = crate::chat::Said {
+            id: 41,
+            conversation: 4,
+            folder: "/p".into(),
+            text: text.into(),
+            choices: crate::chat::Choices::default(),
+            name: None,
+        };
+        r.chef.said(said).await;
+        r.until(text, |s| s.turns >= turns && s.state == "idle")
+            .await;
+    };
+    ask("one", 1).await;
+    // A step down the ladder, then another agent is home.
+    *r.room.lock().unwrap() = (Health::Green, 0.10);
+    ask("two", 2).await;
+    *r.room.lock().unwrap() = (Health::Green, 0.72);
+    *r.agent.lock().unwrap() = chef_agent("gem", "google");
+    ask("three", 3).await;
+    // The first one again, with no step down in between.
+    *r.agent.lock().unwrap() = chef_agent("chef", "claude-max");
+    ask("four", 4).await;
+    let told: Vec<String> = r.told.lock().unwrap().iter().map(|t| t.1.clone()).collect();
+    assert_eq!(
+        told,
+        [
+            "gem is Chef now: google has 72 % left.",
+            "chef is Chef now: claude-max has 72 % left.",
+        ]
+    );
+    let kinds: Vec<ChefMoveKind> = r.moves.lock().unwrap().iter().map(|m| m.0).collect();
+    assert_eq!(
+        kinds,
+        [
+            ChefMoveKind::LadderStep,
+            ChefMoveKind::Successor,
+            ChefMoveKind::Successor,
+        ]
+    );
+    r.chef.stop().await;
+}
+
 /// D-063: down the ladder Chef thinks one level lower, then moves to a cheaper
 /// model of its pool; when the pool recovers it is back home and says so.
 #[tokio::test(flavor = "multi_thread")]
