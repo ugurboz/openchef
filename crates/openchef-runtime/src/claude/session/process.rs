@@ -356,6 +356,11 @@ pub(super) fn process_env(spec: &SessionSpec, powershell: bool) -> Vec<(String, 
         // Else a `cd` into a task's worktree holds for Chef's later commands too (#702).
         spec.own_setup
             .then(|| ("CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR", "1".to_owned())),
+        // Else the first turn waits up to 30 s for the user's connectors, because we pass
+        // a server of our own. They connect meanwhile; Claude waits for one it needs, and
+        // `alwaysLoad` still brings ours before the turn.
+        spec.own_setup
+            .then(|| ("CLAUDE_CODE_MCP_STARTUP_WAIT_MS", "0".to_owned())),
     ];
     let mut env = spec.env.clone();
     for (key, value) in ours.into_iter().flatten() {
@@ -395,7 +400,8 @@ mod tests {
     }
 
     /// D-135: in the user's own setup nothing works on after the turn. #702: and every
-    /// command starts in the session's folder.
+    /// command starts in the session's folder. And the first turn does not wait for the
+    /// user's connectors.
     #[test]
     fn the_users_own_setup_has_its_switches() {
         let mut s = spec();
@@ -406,6 +412,7 @@ mod tests {
             [
                 on("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"),
                 on("CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR"),
+                ("CLAUDE_CODE_MCP_STARTUP_WAIT_MS".to_owned(), "0".to_owned()),
             ]
         );
     }
