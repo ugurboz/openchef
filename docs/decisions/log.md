@@ -2592,6 +2592,12 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   fewer details (no event log). Uncommitted changes left in the worktree of a task that
   was cancelled are not checked: a branch with no file change counts as merged.
 
+- **Amended (2026-12-27):** the build output in a finished task's worktrees goes much
+  sooner: at once when its work is merged, else after a day. Six finished tasks of a Rust
+  project held 41 GB of it after four hours. Only folders that git ignores whole and
+  that are named as dependencies, caches or build output (the shadow's exclude list) go,
+  as a build makes them again; `days = 0` keeps them too.
+
 ## D-100 — Chef only reads the user's folders; every change is a task
 *2026-12-14 · maintainer decision · amends D-089*
 

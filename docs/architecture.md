@@ -843,8 +843,10 @@ which spends no tokens (D-128):
   window (at least 31 days) and Chef's older logs go too, and so do the task's sandbox
   temp folder and a folder task's own cache. The task and step rows stay. A worktree
   whose work is not merged and changes files, or that holds work no commit has (D-139),
-  is kept, and so is everything of a task with a deferred request (D-142). The daemon
-  prunes once a day;
+  is kept, and so is everything of a task with a deferred request (D-142). The build
+  output in a finished task's worktrees (`target/`, `node_modules/` and the like, ignored
+  by git) goes sooner: when its work is merged, else after a day. The daemon prunes once
+  a day;
   `openchef gc` does it by hand (`--dry-run` shows it).
 
 ---

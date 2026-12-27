@@ -801,6 +801,56 @@ async fn gc_removes_a_task_another_task_brought_in() {
     stop(&s).await;
 }
 
+/// Writes `out.txt` and leaves build output beside it, as a build in the worktree does.
+fn built(dir: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(dir.join("target/debug")).map_err(|e| e.to_string())?;
+    std::fs::write(dir.join("target/debug/big.o"), "x").map_err(|e| e.to_string())?;
+    std::fs::write(dir.join(".gitignore"), "target/\n").map_err(|e| e.to_string())?;
+    write_file(dir)
+}
+
+/// Seen live: six finished tasks of a Rust project held 41 GB of build output after four
+/// hours. Merged work loses it at once, other finished tasks after a day; the rest of
+/// the worktree stays. With `[retention] days = 0` everything does.
+#[tokio::test(flavor = "multi_thread")]
+async fn finished_tasks_lose_their_build_output() {
+    use openchef_engine::service::GcOptions;
+    use std::sync::atomic::Ordering;
+    let mut e = env().await;
+    let (ahead, clock) = e.clocked().await;
+    let s = e.service_deps(|d| d.engine.now = Some(Arc::clone(&clock)));
+    let done = async |s: &Service| {
+        e.claude.push([Turn::editing("done", built)]);
+        let t = s.run(e.run("Add out.txt")).await.unwrap();
+        e.wait_status(&t.id, TaskStatus::Done).await;
+        (
+            t.id.clone(),
+            e.store.task(&t.id).await.unwrap().worktree.unwrap(),
+        )
+    };
+    let (_open, open_wt) = done(&s).await;
+    let (merged, merged_wt) = done(&s).await;
+    assert!(merged_wt.join("target").exists());
+    s.merge(&merged).await.unwrap();
+    wait_for(async || !merged_wt.join("target").exists()).await;
+    assert!(merged_wt.join("out.txt").exists());
+
+    let gc = |dry_run| {
+        s.gc(GcOptions {
+            days: 30,
+            keep_costs: 20,
+            dry_run,
+        })
+    };
+    assert!(gc(false).await.unwrap().removed.is_empty(), "not a day old");
+    ahead.store(2, Ordering::SeqCst);
+    assert_eq!(gc(true).await.unwrap().removed, [open_wt.join("target")]);
+    assert!(open_wt.join("target").exists(), "a dry run removed");
+    gc(false).await.unwrap();
+    assert!(!open_wt.join("target").exists() && open_wt.join("out.txt").exists());
+    stop(&s).await;
+}
+
 /// Work a deferred turn added after the task that resolved its conflict had begun is in
 /// no later resolution either: it is not merged, and `gc` keeps it.
 #[tokio::test(flavor = "multi_thread")]
