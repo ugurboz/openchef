@@ -31,6 +31,8 @@ pub(crate) use track::Tracks;
 
 /// Finished tasks waiting for their lesson.
 const QUEUE: usize = 64;
+/// How many notes about a project itself come before what its tasks taught.
+const KEPT_FIRST: usize = 3;
 /// How many kinds of answers Chef hears of.
 const ANSWERS_TOLD: usize = 6;
 /// Answered less often than this, a kind of request says nothing about the user.
@@ -223,8 +225,16 @@ impl Memory {
     }
 }
 
+/// `lessons`, best first, as prompt lines. Notes kept on purpose come first, but leave
+/// room for what tasks taught.
 fn rendered(lessons: &[Lesson]) -> String {
-    let texts: Vec<&str> = lessons.iter().map(|l| l.text.as_str()).collect();
+    let (kept, taught): (Vec<_>, Vec<_>) = lessons.iter().partition(|l| l.task_id.is_none());
+    let (first, rest) = kept.split_at(kept.len().min(KEPT_FIRST));
+    let texts: Vec<&str> = [first, taught.as_slice(), rest]
+        .concat()
+        .into_iter()
+        .map(|l| l.text.as_str())
+        .collect();
     render_notes(&texts, PROMPT_BUDGET_BYTES)
 }
 

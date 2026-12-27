@@ -69,6 +69,28 @@ fn answers_are_counted_by_the_rule_that_would_cover_them() {
     );
 }
 
+/// Many finished tasks do not push out what was kept on purpose, and the other way round.
+#[test]
+fn notes_kept_on_purpose_leave_room_for_what_tasks_taught() {
+    let lesson = |text: &str, task: bool| Lesson {
+        id: 0,
+        repo_root: "/repo".into(),
+        task_id: task.then(|| TaskId::generate().unwrap()),
+        text: text.into(),
+        created_at: OffsetDateTime::UNIX_EPOCH,
+    };
+    let all: Vec<Lesson> = (0..6)
+        .flat_map(|i| {
+            [
+                lesson(&format!("t{i}"), true),
+                lesson(&format!("k{i}"), false),
+            ]
+        })
+        .collect();
+    assert_eq!(rendered(&all), "- k0\n- k1\n- k2\n- t0\n- t1\n");
+    assert_eq!(rendered(&all[..3]), "- k0\n- t0\n- t1\n", "no empty places");
+}
+
 /// Off, nothing is written and nobody hears anything; what was kept stays, and is told
 /// again once it is on.
 #[tokio::test]

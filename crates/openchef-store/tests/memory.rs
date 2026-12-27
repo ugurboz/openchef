@@ -11,7 +11,6 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use openchef_core::TaskId;
-use openchef_core::memory::PROMPT_NOTES_MAX;
 use openchef_store::{HISTORY_DAYS, LESSON_DAYS, LESSONS_PER_PROJECT, OpenOptions, Store};
 use time::macros::datetime;
 use time::{Duration, OffsetDateTime};
@@ -43,12 +42,7 @@ impl Fixture {
         .unwrap();
         let f = Self { dir, store, now };
         for id in ["aaaaaaaaaa", "bbbbbbbbbb"] {
-            f.sql(&format!(
-                "INSERT INTO tasks (id, kind, status, prompt, repo_root, mode, backend, importance,
-                                    permission_mode, created_at, updated_at)
-                 VALUES ('{id}', 'pipeline', 'running', 'p', '{HERE}', 'isolated', 'local',
-                         'normal', 'manual', '{T}', '{T}')"
-            ));
+            f.task(id);
         }
         f
     }
@@ -69,6 +63,24 @@ impl Fixture {
             .add_lesson(Path::new(root), None, text, false)
             .await
             .unwrap();
+    }
+
+    /// A lesson that a new finished task left.
+    async fn taught(&self, id: &str, text: &str) {
+        self.task(id);
+        self.store
+            .add_lesson(Path::new(HERE), Some(&task(id)), text, true)
+            .await
+            .unwrap();
+    }
+
+    fn task(&self, id: &str) {
+        self.sql(&format!(
+            "INSERT OR IGNORE INTO tasks (id, kind, status, prompt, repo_root, mode, backend,
+                                          importance, permission_mode, created_at, updated_at)
+             VALUES ('{id}', 'pipeline', 'running', 'p', '{HERE}', 'isolated', 'local',
+                     'normal', 'manual', '{T}', '{T}')"
+        ));
     }
 
     async fn texts(&self, root: Option<&str>) -> Vec<String> {
@@ -130,10 +142,6 @@ async fn lessons_belong_to_their_project_and_keep_no_secret() {
         ]
     );
     assert_eq!(f.texts(None).await.len(), 3);
-    assert_eq!(
-        f.about("which NEXTEST?").await,
-        ["run nextest, not cargo test"]
-    );
     let empty = f.store.add_lesson(Path::new(HERE), None, " \n ", false);
     assert!(empty.await.is_err());
 }
@@ -142,13 +150,31 @@ async fn lessons_belong_to_their_project_and_keep_no_secret() {
 #[tokio::test]
 async fn any_request_finds_lessons_or_nothing() {
     let f = Fixture::new().await;
-    for i in 0..9 {
-        f.learn(HERE, &format!("lesson {i} about the parser")).await;
-    }
+    f.taught("aaaaaaaaaa", "the parser needs nextest").await;
+    f.taught("bbbbbbbbbb", "the server needs a port").await;
     for text in ["", "\"", "NEAR(", "a* OR", "x' --", "col:val ^", "日本"] {
-        assert!(f.about(text).await.is_empty(), "{text:?}");
+        assert_eq!(f.about(text).await, Vec::<String>::new(), "{text:?}");
     }
-    assert_eq!(f.about("\"parser\" AND (").await.len(), PROMPT_NOTES_MAX);
+    assert_eq!(
+        f.about("\"PARSER\" AND (").await,
+        ["the parser needs nextest"]
+    );
+}
+
+/// What Chef keeps about the project itself is for every goal: "the tests need Node 22"
+/// shares no word with "add a button". It comes after what is about the goal.
+#[tokio::test]
+async fn a_note_of_no_task_is_about_every_goal() {
+    let f = Fixture::new().await;
+    f.learn(HERE, "the tests run with make").await;
+    f.learn(THERE, "elsewhere").await;
+    f.taught("aaaaaaaaaa", "the parser failed first").await;
+    assert_eq!(f.about("add a button").await, ["the tests run with make"]);
+    assert_eq!(
+        f.about("add a parser").await,
+        ["the parser failed first", "the tests run with make"]
+    );
+    assert_eq!(f.about("").await, ["the tests run with make"]);
 }
 
 /// A task has one lesson: Chef's own takes the place of the one OpenChef wrote, which
@@ -172,19 +198,31 @@ async fn a_task_keeps_one_lesson() {
     assert_eq!(f.store.lessons(None).await.unwrap()[1].task_id, Some(a));
 }
 
+/// Finished tasks push out what older ones left, never a note that was kept on purpose.
 #[tokio::test]
 async fn old_and_surplus_lessons_go() {
     let f = Fixture::new().await;
-    f.learn(THERE, "from long ago").await;
+    f.learn(HERE, "kept on purpose").await;
+    f.taught("aaaaaaaaaa", "from long ago").await;
     f.later(Duration::days(LESSON_DAYS + 1));
-    for i in 0..=LESSONS_PER_PROJECT {
-        f.learn(HERE, &format!("number {i}")).await;
+    for i in 0..LESSONS_PER_PROJECT {
+        f.taught(&format!("task{i:0>6}"), &format!("number {i}"))
+            .await;
         f.later(Duration::seconds(1));
     }
     let left = f.texts(None).await;
     assert_eq!(left.len(), LESSONS_PER_PROJECT);
     assert!(!left.contains(&"number 0".to_owned()), "the oldest went");
-    assert!(f.about("0").await.is_empty(), "also from the index");
+    assert!(!left.contains(&"from long ago".to_owned()));
+    assert_eq!(f.about("0").await, ["kept on purpose"], "also the index");
+
+    for i in 0..LESSONS_PER_PROJECT {
+        f.learn(HERE, &format!("note {i}")).await;
+        f.later(Duration::seconds(1));
+    }
+    let left = f.texts(None).await;
+    assert_eq!(left.len(), LESSONS_PER_PROJECT);
+    assert!(left.iter().all(|l| l.starts_with("note ")), "{left:?}");
 }
 
 /// #334: running out of quota, a stopped daemon and a CLI that never opened say nothing

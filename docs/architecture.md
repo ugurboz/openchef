@@ -636,11 +636,12 @@ Three things from the past reach the agents. All are hints; none allows anything
 
 - **Lessons.** When a task ends as `done` or `failed`, the daemon writes one note for its
   project from what the store holds: the checks that passed, the steps with failed attempts
-  and the findings that were fixed. Chef writes its own with `remember`; one for a task
-  takes the place of the daemon's. A project keeps its newest 50 for 180 days, each up to
-  600 characters and without secrets. The planner gets the up to five that share words with
-  the goal (FTS5), at most 1500 bytes; a new session of Chef gets the newest five of each
-  project it talks about.
+  and the findings that were fixed. Chef writes its own with `remember`: one for a task
+  takes the place of the daemon's, one for the project is a note kept on purpose. A lesson
+  has up to 600 characters and no secrets. A project keeps 50; tasks' lessons go first, and
+  after 180 days. A planner gets up to five, at most 1500 bytes: up to three notes kept on
+  purpose, then the lessons that share words with the goal (FTS5). A new session of Chef
+  gets five of each project it talks about, the newest instead of the matching ones.
 - **Track record.** Per agent and kind of work (`bugfix`, `feature`, `refactor`, `test`,
   `docs`, `general`; guessed from a step's files and title): finished attempts, those whose
   checks passed, and the serious findings on them. An attempt that ran out of quota, was

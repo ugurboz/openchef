@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 
 use openchef_core::TaskId;
-use openchef_core::memory::{PROMPT_NOTES_MAX, clip_note, scrub_secrets};
+use openchef_core::memory::{clip_note, scrub_secrets};
 use rusqlite::{Row, params};
 use time::{Duration, OffsetDateTime};
 
@@ -13,10 +13,11 @@ use crate::sql::{folder_key, format_time, parse_enum, parse_time, path_text};
 use crate::tasks::parse_files;
 use crate::{Error, Store};
 
-/// A lesson older than this is dropped: it tells how a project was half a year ago.
+/// A task's lesson older than this is dropped: it tells how a project was half a year ago.
 pub const LESSON_DAYS: i64 = 180;
 
-/// The most lessons kept per project, newest first.
+/// The most lessons kept per project: notes of no task before those of tasks, then the
+/// newest.
 pub const LESSONS_PER_PROJECT: usize = 50;
 
 /// How far back agents and the user's answers are looked at: models change.
@@ -32,7 +33,8 @@ pub struct Lesson {
     pub id: i64,
     /// The project's root, as the tasks there have it.
     pub repo_root: PathBuf,
-    /// The task that taught it, if any.
+    /// The task that taught it; `None` for a note about the project that was kept on
+    /// purpose.
     pub task_id: Option<TaskId>,
     /// The lesson, without secrets and cut to a note's length.
     pub text: String,
@@ -70,7 +72,7 @@ const COLUMNS: &str = "l.id, l.repo_root, l.task_id, l.text, l.created_at";
 
 impl Store {
     /// Keeps a lesson about the project at `repo_root`, without its secrets, and drops
-    /// the project's oldest ones. A lesson of `task` takes the place of the one that
+    /// the project's surplus ones: tasks' lessons first, then the oldest. A lesson of `task` takes the place of the one that
     /// task had, unless `keep` is set: then the earlier one stays.
     ///
     /// # Errors
@@ -96,7 +98,7 @@ impl Store {
         let most = i64::try_from(LESSONS_PER_PROJECT).unwrap_or(i64::MAX);
         let surplus = format!(
             "DELETE FROM lessons WHERE id IN (SELECT id FROM lessons WHERE {} = {} \
-             ORDER BY created_at DESC, id DESC LIMIT -1 OFFSET ?2)",
+             ORDER BY task_id IS NOT NULL, created_at DESC, id DESC LIMIT -1 OFFSET ?2)",
             folder_key("repo_root"),
             folder_key("?1")
         );
@@ -114,7 +116,10 @@ impl Store {
                 "INSERT INTO lessons (repo_root, task_id, text, created_at) VALUES (?1, ?2, ?3, ?4)",
                 params![root, task, text, now],
             )?;
-            let _stale = tx.execute("DELETE FROM lessons WHERE created_at < ?1", [old])?;
+            let _stale = tx.execute(
+                "DELETE FROM lessons WHERE created_at < ?1 AND task_id IS NOT NULL",
+                [old],
+            )?;
             let _surplus = tx.execute(&surplus, params![root, most])?;
             Ok(())
         })
@@ -144,28 +149,29 @@ impl Store {
         .await
     }
 
-    /// The lessons of the project at `repo_root` that share words with `text`, best match
-    /// first, at most [`PROMPT_NOTES_MAX`]. Any text is a valid query.
+    /// What the project at `repo_root` knows about `text`: the lessons that share words
+    /// with it, best match first, then its other notes of no task, newest first. Any text
+    /// is a valid query.
     ///
     /// # Errors
     ///
     /// As [`Store::lessons`].
     pub async fn lessons_about(&self, repo_root: &Path, text: &str) -> Result<Vec<Lesson>, Error> {
-        let Some(query) = match_expression(text) else {
-            return Ok(Vec::new());
-        };
+        // An empty phrase matches nothing.
+        let query = match_expression(text).unwrap_or_else(|| "\"\"".to_owned());
         let root = path_text("repository root", repo_root)?;
-        let most = i64::try_from(PROMPT_NOTES_MAX).unwrap_or(i64::MAX);
         let sql = format!(
-            "SELECT {COLUMNS} FROM lessons_fts JOIN lessons l ON l.id = lessons_fts.rowid \
-             WHERE lessons_fts MATCH ?1 AND {} = {} \
-             ORDER BY bm25(lessons_fts), l.created_at DESC, l.id DESC LIMIT ?3",
+            "WITH found AS MATERIALIZED (SELECT rowid AS id, bm25(lessons_fts) AS score \
+              FROM lessons_fts WHERE lessons_fts MATCH ?1) \
+             SELECT {COLUMNS} FROM lessons l LEFT JOIN found ON found.id = l.id \
+             WHERE {} = {} AND (found.id IS NOT NULL OR l.task_id IS NULL) \
+             ORDER BY found.id IS NULL, found.score, l.created_at DESC, l.id DESC",
             folder_key("l.repo_root"),
             folder_key("?2")
         );
         self.read(move |c| {
             let mut stmt = c.prepare(&sql)?;
-            let rows = stmt.query_map(params![query, root, most], |r| Ok(scan(r)))?;
+            let rows = stmt.query_map(params![query, root], |r| Ok(scan(r)))?;
             rows.map(|r| r?).collect()
         })
         .await

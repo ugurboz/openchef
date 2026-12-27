@@ -3518,9 +3518,13 @@ where they name Go packages or types, read the matching crate (`internal/<x>` โ
   and put an agent without a record behind one with a good one. A second copy of the
   history also has to be written at every place where an attempt or a task can end.
 - **Decision:** (c), as architecture ยง7.6 describes.
-  - A lesson is built from facts in the store, never from an agent's output. It still comes
-    from work on files that somebody else may have written, so prompts call it a hint and
-    not an instruction, and no permission rule reads the memory.
+  - A lesson is built from facts in the store. The only words of an agent in it are one line
+    per finding that was fixed, and what Chef writes itself. It comes from work on files that
+    somebody else may have written, so prompts call it a hint and not an instruction, and no
+    permission rule reads the memory.
+  - A note that Chef or the user kept on purpose reaches every planner of its project and is
+    not pushed out by finished tasks: "the tests need Node 22" shares no word with "add a
+    button".
   - The user's answers inform Chef. They never answer a request: only a rule or a decision
     does.
   - The track record lowers an agent's score by at most 30 %, never excludes it, and says
