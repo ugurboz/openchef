@@ -39,7 +39,7 @@ Commands:
   quota      Show each pool's quota windows, health and resets
   projects   The projects OpenChef knows, or the ones a text names
   chef       Chef, the agent that supervises the others
-  memory     Shows what Chef learned, forgets it, or turns the memory on or off (#334)
+  memory     Shows what Chef learned, forgets it, or turns the memory on or off
   away       Tell OpenChef you are away, or back (D-079)
   gc         Remove what finished tasks left behind (#252)
   chat       Say something to Chef and print its answer
@@ -770,7 +770,7 @@ Options:
 ## `openchef memory`
 
 ```text
-Shows what Chef learned, forgets it, or turns the memory on or off (#334).
+Shows what Chef learned, forgets it, or turns the memory on or off.
 
 Lessons that finished tasks left about their projects, how the agents did, and what you answered to requests. They are hints for Chef and the planners and allow nothing by themselves. All of it stays on this computer.
 

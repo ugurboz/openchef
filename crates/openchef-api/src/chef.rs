@@ -306,7 +306,8 @@ fn reason() -> serde_json::Value {
     serde_json::json!({ "type": "string", "description": "Why, in one sentence; recorded." })
 }
 
-/// The tools for the conversation's project: where it is, its repository, its remote.
+/// The tools for the conversation's project: where it is, its repository, its remote, what
+/// to keep in mind about it.
 fn project_tools() -> Vec<serde_json::Value> {
     use serde_json::json;
     let reason = reason();
@@ -340,6 +341,12 @@ fn project_tools() -> Vec<serde_json::Value> {
             "Send one branch to GitHub: a push to its remote, never forced, whichever branch the user has open. Give exactly one of task or branch. task: a merged task that began on a branch; its work goes out. branch: for work with no task branch (a folder task, the user's own commits), the branch the user named; name it to the user in your answer. A project without a remote needs name: a new GitHub repository is made with the user's signed-in gh, private unless public is true (only when the user said public). Tasks cannot commit or push, so merge the finished task first, then call this. consent: the id of the user's message in this conversation that asked to publish.",
             json!({ "conversation": { "type": "integer" }, "task": { "type": "string" }, "branch": { "type": "string" }, "consent": { "type": "integer" }, "name": { "type": "string" }, "public": { "type": "boolean" }, "reason": reason }),
             &["conversation", "consent", "reason"],
+        ),
+        tool(
+            "remember",
+            "Keep what will help later work in a project: how it builds or is tested, a trap you met, how the user wants things done there. One or two sentences of fact, no secrets, nothing the repository already says. You and the planners read it later. task: when a finished task taught it; it replaces the note OpenChef wrote for that task. Else give the conversation, whose project it is about.",
+            json!({ "text": { "type": "string" }, "conversation": { "type": "integer" }, "task": { "type": "string" } }),
+            &["text"],
         ),
     ]
 }
@@ -385,7 +392,7 @@ fn office_tools() -> Vec<serde_json::Value> {
         ),
         tool(
             "list_models",
-            "Each configured CLI's agents and current models (older versions are left out), for model on start_task or reassign.",
+            "Each configured CLI's agents and current models (older versions are left out), for model on start_task or reassign, and how the agents did so far at each kind of work.",
             json!({}),
             &[],
         ),
@@ -418,12 +425,6 @@ fn office_tools() -> Vec<serde_json::Value> {
             "When the user asks to take back a change you made yourself (not a task's): the files your last turn that changed something in path, the folder, changed there go back to how they were before it; files you added go. What the user changed since stays. Refused when one of those files changed again since, or the project got commits since: then nothing changed, and you edit your part back yourself. Not covered: files git ignores and repositories inside the folder. The result names the files.",
             json!({ "path": { "type": "string" }, "reason": reason }),
             &["path", "reason"],
-        ),
-        tool(
-            "remember",
-            "Keep what will help later work in a project: how it builds or is tested, a trap you met, how the user wants things done there. One or two sentences of fact, no secrets, nothing the repository already says. You and the planners read it later. task: when a finished task taught it; it replaces the note OpenChef wrote for that task. Else give the conversation, whose project it is about.",
-            json!({ "text": { "type": "string" }, "conversation": { "type": "integer" }, "task": { "type": "string" } }),
-            &["text"],
         ),
         tool(
             "merge_task",

@@ -162,14 +162,7 @@ async fn services(
     methods.extend(crate::away::away_methods(away));
     methods.extend(crate::sandbox::system_check_methods());
     methods.extend(crate::clis::system_methods(failures));
-    let on_said: crate::chat::OnSaid = {
-        let chef = chef.clone();
-        Arc::new(move |said| {
-            let chef = chef.clone();
-            Box::pin(async move { chef.said(said).await })
-        })
-    };
-    methods.extend(crate::chat::chat_methods(chat, on_said));
+    methods.extend(crate::chat::chat_methods(chat, on_said(chef.clone())));
     answer_what_was_left(&service, &chef).await;
     methods.extend(crate::projects::project_methods(finder));
     methods.extend(crate::gc::start(&service, cfg.retention.days, &paths));
@@ -198,6 +191,14 @@ async fn services(
     Ok(Services {
         methods,
         on_stop: Some(on_stop),
+    })
+}
+
+/// Hands Chef what the user says.
+fn on_said(chef: Chef) -> crate::chat::OnSaid {
+    Arc::new(move |said| {
+        let chef = chef.clone();
+        Box::pin(async move { chef.said(said).await })
     })
 }
 
@@ -499,13 +500,7 @@ fn build(
         chef.ready(),
         Arc::clone(&away),
     ));
-    engine.lessons = Some({
-        let memory = memory.clone();
-        Arc::new(move |t: &Task| {
-            let (memory, t) = (memory.clone(), t.clone());
-            Box::pin(async move { memory.for_planner(&t).await })
-        })
-    });
+    engine.lessons = Some(memory.lessons());
     engine.pool_exhausted = Some({
         let q = quota.clone();
         Arc::new(move |pool: &str, until: Option<OffsetDateTime>| q.exhausted(pool, until))

@@ -106,11 +106,7 @@ async fn the_next_planner_reads_what_a_task_taught() {
     let mut memory = None;
     let (s, fake) = crate::chef::tests::service_with(dir.path(), |deps| {
         let m = super::tests::memory(deps.engine.store.clone());
-        let planner = m.clone();
-        deps.engine.lessons = Some(Arc::new(move |t: &Task| {
-            let (m, t) = (planner.clone(), t.clone());
-            Box::pin(async move { m.for_planner(&t).await })
-        }));
+        deps.engine.lessons = Some(m.lessons());
         deps.tap = Some(Arc::new(m.tap()));
         memory = Some(m);
     })

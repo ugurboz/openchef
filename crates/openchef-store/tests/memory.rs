@@ -229,7 +229,7 @@ async fn attempts_tell_what_an_agent_did() {
     assert_eq!(got[0].files, ["src/a.rs"]);
 
     f.later(Duration::days(HISTORY_DAYS));
-    assert!(f.store.finished_attempts().await.unwrap().is_empty());
+    assert_eq!(f.store.finished_attempts().await.unwrap(), []);
 }
 
 fn request(id: u32, kind: &str, status: &str, by: &str) -> String {
@@ -274,7 +274,7 @@ async fn forgetting_is_for_good() {
     f.later(Duration::days(2));
     assert_eq!(f.store.finished_attempts().await.unwrap().len(), 1);
     assert_eq!(f.store.forget_everything().await.unwrap(), 1);
-    assert!(f.texts(None).await.is_empty());
-    assert!(f.store.finished_attempts().await.unwrap().is_empty());
-    assert!(f.store.user_answers().await.unwrap().is_empty());
+    assert_eq!(f.texts(None).await, Vec::<String>::new());
+    assert_eq!(f.store.finished_attempts().await.unwrap(), []);
+    assert_eq!(f.store.user_answers().await.unwrap(), []);
 }

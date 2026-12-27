@@ -4352,7 +4352,9 @@ async fn chef_remembers_for_a_project() {
     let here = memory.for_chef(&[c.folder]).await;
     assert!(here.contains("- Run make check."), "{here}");
     assert!(!here.contains("trap"), "{here}");
-    let there = memory.for_chef(&[d.task.repo_root.clone()]).await;
+    let there = memory
+        .for_chef(std::slice::from_ref(&d.task.repo_root))
+        .await;
     assert!(there.contains("- The task's trap."), "{there}");
     d.close().await;
 }

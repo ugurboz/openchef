@@ -1406,6 +1406,35 @@ mod tests {
         assert!(!err.quota, "waiting does not help");
     }
 
+    /// D-146: between agents with about the same quota left, the one whose work failed
+    /// often comes second; with the memory off, its record does not count.
+    #[test]
+    fn a_poor_track_record_gives_the_step_to_the_other_agent() {
+        let mut cfg = config(Strategy::Auto);
+        let q = Arc::new(FakeQuota::default());
+        q.set("claude-max", 0.1, H4);
+        q.set("chatgpt", 0.1, H4);
+        let quota = || Arc::clone(&q) as Arc<dyn QuotaSource>;
+        let first = |r: &QuotaRouter| route(r, Importance::Normal, None, &[]).unwrap().name;
+        let r = QuotaRouter::new(&cfg, quota());
+        let favourite = first(&r);
+        let failed = openchef_store::FinishedAttempt {
+            agent: favourite.clone(),
+            title: "s".into(),
+            files: Vec::new(),
+            verified: false,
+            findings: 1,
+        };
+        let record = crate::memory::Tracks::of(&vec![failed; 6]);
+        r.set_tracks(record.clone());
+        assert_ne!(first(&r), favourite);
+
+        cfg.memory.enabled = false;
+        let off = QuotaRouter::new(&cfg, quota());
+        off.set_tracks(record);
+        assert_eq!(first(&off), favourite);
+    }
+
     #[test]
     fn reassign_by_runtime_routes_within_the_runtime() {
         let mut cfg = config(Strategy::Ordered);

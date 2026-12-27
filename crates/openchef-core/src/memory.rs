@@ -135,8 +135,9 @@ fn is_document(file: &str) -> bool {
     let file = file.to_lowercase().replace('\\', "/");
     file.starts_with("docs/")
         || file.contains("/docs/")
-        || file.ends_with(".md")
-        || file.ends_with(".mdx")
+        || std::path::Path::new(&file)
+            .extension()
+            .is_some_and(|e| e == "md" || e == "mdx")
 }
 
 fn is_test(file: &str) -> bool {

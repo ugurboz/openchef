@@ -350,17 +350,7 @@ impl Hands {
             "start_task" => self.start(&s, &me, &a).await,
             "task_status" => task_status(&s, &a).await,
             "council_plans" => council_plans(&s, &a).await,
-            "list_models" => {
-                let catalog = self.catalog.as_ref().ok_or("no model list here")?;
-                Ok(format!(
-                    "{}{}{}",
-                    crate::catalog::describe(&catalog.current().await),
-                    catalog.describe_capabilities(),
-                    self.memory
-                        .as_ref()
-                        .map_or_else(String::new, |m| m.of_agents())
-                ))
-            }
+            "list_models" => self.list_models().await,
             "approve_plan" => self.approve_plan(&s, &me, &a).await,
             "merge_task" => self.merge_task(&s, &me, &a).await,
             "goal_missed" => {
@@ -492,6 +482,17 @@ impl Hands {
                 .await,
         );
         Ok(format!("task {id} goes on{on}"))
+    }
+
+    /// The models, what each agent takes in, and how the agents did so far.
+    async fn list_models(&self) -> Result<String, String> {
+        let catalog = self.catalog.as_ref().ok_or("no model list here")?;
+        let mut out = crate::catalog::describe(&catalog.current().await);
+        out.push_str(&catalog.describe_capabilities());
+        if let Some(memory) = &self.memory {
+            out.push_str(&memory.of_agents());
+        }
+        Ok(out)
     }
 
     /// `remember`: keeps a lesson about the conversation's project, or about a task's, in
