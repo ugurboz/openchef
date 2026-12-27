@@ -731,6 +731,13 @@ pub(crate) fn open_shadow(
 /// What a done task that changed no file says beside its status (#679).
 pub(crate) const CHANGED_NOTHING: &str = "changed no file";
 
+/// Whether an attempt with this outcome ended a step that made none of the changes its
+/// plan expects.
+#[must_use]
+pub fn left_unchanged(outcome: &str) -> bool {
+    outcome.ends_with(CHANGED_NOTHING)
+}
+
 /// Whether a task surely changed no file: a step commit is made even for a step
 /// that only looked, so there is nothing to merge or undo. `false` when unsure.
 pub(crate) async fn changed_nothing(cfg: &Config, t: &Task) -> bool {

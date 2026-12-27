@@ -392,6 +392,10 @@ for each step not yet verified:
 
 - **Retry message** always restates the step (title, prompt, files, verify command) and
   appends the failure output, so even a resumed or fresh session has full context.
+- **A step's `files`** are the plan's guess of what it changes, not a wall: when the step
+  cannot be finished without another file, the agent changes that one too and says so. A
+  step whose plan names files but that changed none is asked once; if it still changes
+  none, its attempt says `changed no file` and Chef sees it in `unchanged_steps`.
 - **Limits** (configurable): 2 retries per step, 30 min per turn, 10 min idle (no event),
   5 identical consecutive tool calls = loop → interrupt and retry with a note.
 - **Verification** runs in the workspace with a minimal environment and a timeout; output

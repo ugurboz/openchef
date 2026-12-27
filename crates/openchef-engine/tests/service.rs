@@ -2007,7 +2007,7 @@ async fn pipeline_plans_and_runs_after_approval() {
 
     e.claude.push([
         Turn::editing("one", write_file),
-        Turn::editing("two", write_file),
+        Turn::editing("two", write_pushed),
     ]);
     let _approved = s.approve(&t.id).await.unwrap();
     e.wait_status(&t.id, TaskStatus::Done).await;
@@ -2019,6 +2019,48 @@ async fn pipeline_plans_and_runs_after_approval() {
         "{d:?}"
     );
     assert!(s.approve(&t.id).await.is_err(), "approving twice");
+    stop(&s).await;
+}
+
+/// Seen live: the plan had left out the files a step needed, its agent kept to the
+/// listed ones and wrote nothing, and the step passed on the old code. The list is the
+/// plan's guess, a step that should have changed files is asked once, and one that still
+/// changed none says so.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_planned_step_that_changed_no_file_is_asked_once_and_says_so() {
+    let e = env().await;
+    let s = e.service();
+    e.claude.push([
+        Turn::completed(plan_answer(&[("first", "true"), ("second", "true")])),
+        Turn::completed("out of scope, I changed nothing"),
+        Turn::editing("now it is there", write_file),
+        Turn::completed("the first step did it already"),
+        Turn::completed("nothing is left to change"),
+    ]);
+    let t = s.pipeline(e.run("build it"), true).await.unwrap();
+    e.wait_status(&t.id, TaskStatus::Done).await;
+    let turns = e.claude.turns();
+    assert_eq!(turns.len(), 5, "each step is asked once: {turns:?}");
+    assert!(
+        turns[1].contains("The plan expects changes in out.txt")
+            && turns[1].contains("change that one too"),
+        "{}",
+        turns[1]
+    );
+    for asked in [&turns[2], &turns[4]] {
+        assert!(
+            asked.starts_with("No file has changed in this step"),
+            "{asked}"
+        );
+    }
+    let d = s.get(&t.id).await.unwrap();
+    let ends: Vec<_> = d
+        .attempts
+        .iter()
+        .filter(|a| a.role == openchef_core::AttemptRole::Implement)
+        .map(|a| a.outcome.as_deref().unwrap_or_default())
+        .collect();
+    assert_eq!(ends, ["verified", "verified; changed no file"]);
     stop(&s).await;
 }
 

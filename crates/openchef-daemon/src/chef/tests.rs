@@ -1744,6 +1744,44 @@ fn task_view_names_the_plan_approver_and_the_merge() {
     );
 }
 
+/// Seen live: a step wrote nothing and its check passed on the old code; Chef sees which.
+#[test]
+fn task_view_names_the_steps_that_changed_no_file() {
+    let now = time::OffsetDateTime::UNIX_EPOCH;
+    let task = crate::policy::tests::test_task(
+        std::path::Path::new("/w"),
+        openchef_core::PermissionMode::Manual,
+    );
+    let attempt = |step_index: u32, outcome: &str| openchef_core::Attempt {
+        id: i64::from(step_index),
+        task_id: task.id.clone(),
+        step_index,
+        role: openchef_core::AttemptRole::Implement,
+        agent: "gpt".into(),
+        runtime: "codex".into(),
+        model: String::new(),
+        pool: "chatgpt".into(),
+        status: openchef_core::AttemptStatus::Succeeded,
+        outcome: Some(outcome.into()),
+        started_at: now,
+        ended_at: Some(now),
+    };
+    let d = openchef_engine::service::Detail {
+        attempts: vec![
+            attempt(1, "verified"),
+            attempt(2, "verified; changed no file"),
+        ],
+        task: task.clone(),
+        steps: Vec::new(),
+        findings: Vec::new(),
+        debate_turns: (0, 0),
+        driving: false,
+        chef: Vec::new(),
+    };
+    let view = super::task_view(&d, &[], None, now);
+    assert_eq!(view["unchanged_steps"], serde_json::json!([2]));
+}
+
 /// Live test 2026-12-08: Chef reads what each step's agent said, cut to the given
 /// length; steps without an answer are left out, and no answer adds no field.
 #[test]
