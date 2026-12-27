@@ -991,6 +991,10 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   parks the task like any step; the debate budget pays for the audit review; the
   report shows audit blockers next to the fix step's commit rather than claiming them
   fixed, because no second review confirms them.
+- **Amended (2026-12-27):** the steps leave the last debate turn to the audit; only an
+  escalation may take it. In two long trials 3 of 11 tasks were merged with no look at
+  the whole, because their steps' reviews had spent the budget.
+
 ## D-043 — TUI: an Elm-style client with a connection actor and an input thread
 *2026-11-30 · R6.1 · key list superseded by D-047*
 
@@ -2588,6 +2592,12 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   fewer details (no event log). Uncommitted changes left in the worktree of a task that
   was cancelled are not checked: a branch with no file change counts as merged.
 
+- **Amended (2026-12-27):** the build output in a finished task's worktrees goes much
+  sooner: at once when its work is merged, else after a day. Six finished tasks of a Rust
+  project held 41 GB of it after four hours. Only folders that git ignores whole and
+  that are named as dependencies, caches or build output (the shadow's exclude list) go,
+  as a build makes them again; `days = 0` keeps them too.
+
 ## D-100 — Chef only reads the user's folders; every change is a task
 *2026-12-14 · maintainer decision · amends D-089*
 
@@ -2812,7 +2822,9 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
     CLI that is only full is waited for. Escalation and `reassign` are free to leave it.
   - Chef's tool `retry`: a task that needs attention or waits for quota goes on from its
     work so far, with the reason it stopped and Chef's instructions, on another agent or
-    model when Chef names one. Twice per task; after that Chef tells the user.
+    model when Chef names one. Twice with no step verified in between; after that Chef
+    tells the user (2026-12-27: it was twice per task, which a long task used up on steps
+    that had nothing to do with each other).
   - When a task stopped or ended and Chef's turn ends without a `say`, the turn's text is
     said in the task's conversation.
   - Chef's texts to agents may be 4000 characters; a reason stays at 500.
@@ -3502,3 +3514,49 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
 - **Consequences:** a cmdlet's quoted value that starts with `-` asks (`-Pattern '-foo'`),
   except the `-Value` of `Set-Content`. A text given to `Set-Content` without `-Value` is
   checked as a path too, so one that looks like a path outside asks.
+
+## D-145 — The Windows sandbox is prepared before the agent starts
+*2026-12-27 · İbo · #717 · amends D-051*
+
+- **Context:** the helper writes an ACE to every file below the paths of a task, then starts
+  the CLI. Claude's 15 s start limit measured both. A walk that is cut off is done again
+  from the start by the next session, so one that needs more than 15 s could never end.
+- **Options:** (a) open the paths in a step of its own before the CLI starts; (b) a longer
+  start limit for sandboxed sessions; (c) leave it until somebody meets it.
+- **Challenge:** (b) only moves the limit, and a CLI that really hangs is noticed later.
+- **Decision:** (a). The engine asks whether an ACE is missing, and if so runs the helper
+  with `--prepare` and waits for it. The step has no time limit; stopping the task kills
+  it. After 2 seconds the task says that the sandbox is being prepared.
+- **Consequences:** the helper still opens what is missing when it starts the CLI, for
+  files that appeared in between. A path counts as open when its root has the ACE, because
+  Windows writes the root last (measured on Windows 11; a test holds it).
+
+## D-146 — Chef's memory: lessons are kept, the rest is read from history
+*2026-12-28 · maintainer · #334 phase 1*
+
+- **Context:** every new session of Chef and every planner started from nothing: which
+  command tests this project, which agent fails at what, what the user always refuses.
+- **Options:** (a) a dependency such as claude-mem; (b) own tables for notes, an agent
+  scorecard and the user's habits, written while tasks run; (c) a table for the lessons
+  only, and queries over the attempts, findings and requests that the store keeps anyway.
+- **Challenge:** (b) was built first. Its scorecard counted quota failovers, daemon restarts
+  and CLIs that never started as failures of the agent, was read only at the daemon's start,
+  and put an agent without a record behind one with a good one. A second copy of the
+  history also has to be written at every place where an attempt or a task can end.
+- **Decision:** (c), as architecture §7.6 describes.
+  - A lesson is built from facts in the store. The only words of an agent in it are one line
+    per finding that was fixed, and what Chef writes itself. It comes from work on files that
+    somebody else may have written, so prompts call it a hint and not an instruction, and no
+    permission rule reads the memory.
+  - A note that Chef or the user kept on purpose reaches every planner of its project and is
+    not pushed out by finished tasks: "the tests need Node 22" shares no word with "add a
+    button".
+  - The user's answers inform Chef. They never answer a request: only a rule or a decision
+    does.
+  - The track record lowers an agent's score by at most 30 %, never excludes it, and says
+    nothing below five attempts: quota stays the first criterion.
+  - It is on unless `[memory] enabled = false`. "Forget everything" also stops looking at
+    attempts and answers from before that moment, which stay in the reports.
+- **Consequences:** an update brings the track record and the answers of the last 90 days at
+  once; lessons begin with the next finished task. Words, not meaning, find a lesson: a goal
+  in another language than its lessons finds few. Recall by meaning is phase 2.

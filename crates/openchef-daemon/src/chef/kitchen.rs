@@ -24,6 +24,8 @@ pub(crate) struct DaemonKitchen {
     pub(crate) token: String,
     /// Decides Chef's tool requests, in the project the user spoke about last (D-089).
     pub(crate) tools: Arc<ChefTools>,
+    /// What Chef learned, for its new sessions (#334).
+    pub(crate) memory: crate::memory::Memory,
 }
 
 impl DaemonKitchen {
@@ -54,14 +56,22 @@ impl Kitchen for DaemonKitchen {
 
     fn memory(&self, conversations: Vec<i64>) -> BoxFuture<'static, String> {
         let service = self.service.get().cloned();
+        let memory = self.memory.clone();
         Box::pin(async move {
             let Some(s) = service else {
                 return String::new();
             };
             let mut out = String::new();
+            let mut projects = Vec::new();
             for id in conversations {
                 out.push_str(&left_off(&s, id).await);
+                if let Ok((c, _)) = s.conversation(id, 0).await
+                    && !projects.contains(&c.folder)
+                {
+                    projects.push(c.folder);
+                }
             }
+            out.push_str(&memory.for_chef(&projects).await);
             out
         })
     }
@@ -357,17 +367,20 @@ pub(super) fn label(a: &Agent) -> String {
 
 /// How many of a conversation's last messages a new session reads (D-089).
 const MEMORY_MESSAGES: u32 = 30;
+/// How far back the user's newest message is looked for: a job of hours has many of
+/// Chef's own after it.
+const USER_WITHIN: u32 = 500;
 /// How many characters of each message it reads.
 const MEMORY_CHARS: usize = 400;
 /// How many of the project's latest tasks it reads.
 const MEMORY_TASKS: usize = 10;
 
 /// The start of the user's newest message in `conversation`.
-async fn user_wrote(
+pub(super) async fn user_wrote(
     s: &openchef_engine::service::Service,
     conversation: Option<i64>,
 ) -> Option<String> {
-    let (_, messages) = s.conversation(conversation?, MEMORY_MESSAGES).await.ok()?;
+    let (_, messages) = s.conversation(conversation?, USER_WITHIN).await.ok()?;
     let last = messages
         .iter()
         .rev()

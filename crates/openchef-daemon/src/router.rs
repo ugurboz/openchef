@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use openchef_config::{Billing, Config, Phase, Strategy};
+use openchef_core::memory::classify_work;
 use openchef_core::{Importance, Step, Task, TaskId};
 use openchef_engine::{Agent, Avoid, NoAgent, Router};
 use openchef_quota::{Admission, Health, admit, headroom};
@@ -15,6 +16,7 @@ use openchef_router::{Candidate, Counters, EffortInput, Request, choose, resolve
 use time::OffsetDateTime;
 
 use crate::app::agents;
+use crate::memory::Tracks;
 use crate::quota::{Quota, View};
 
 /// Green headroom of at least 40 % that resets within this long would go unused, so
@@ -69,10 +71,18 @@ pub(crate) struct QuotaRouter {
     running: Mutex<HashMap<i64, (TaskId, String)>>,
     /// `cursor-agent` is Cursor CLI here, which never asks before it edits (D-107).
     cursor_cli: bool,
+    /// The turns the CLIs' accounts refused, and each agent's CLI.
+    failures: crate::clis::Failures,
+    cli_of: std::collections::BTreeMap<String, String>,
+    /// How the agents did so far (#334). A small leaf value, never held across `.await`
+    /// (D-030).
+    tracks: Mutex<Arc<Tracks>>,
 }
 
 /// How long a step waits before routing again when every pool it may use is full.
 const FULL_RETRY: time::Duration = time::Duration::seconds(30);
+/// How hard Chef thinks unless `/model` pins it.
+const CHEF_EFFORT: openchef_core::Effort = openchef_core::Effort::High;
 
 impl std::fmt::Debug for QuotaRouter {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -104,7 +114,26 @@ impl QuotaRouter {
             chef_runtime: Mutex::new(None),
             running: Mutex::new(HashMap::new()),
             cursor_cli: false,
+            failures: crate::clis::Failures::default(),
+            cli_of: crate::clis::cli_of(cfg),
+            tracks: Mutex::default(),
         }
+    }
+
+    /// The agents' track record as last read from the store.
+    pub(crate) fn tracks(&self) -> Arc<Tracks> {
+        Arc::clone(&self.tracks.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// Replaces the agents' track record.
+    pub(crate) fn set_tracks(&self, tracks: Tracks) {
+        *self.tracks.lock().unwrap_or_else(PoisonError::into_inner) = Arc::new(tracks);
+    }
+
+    /// The same router, which passes over the agents `failures` speaks of.
+    pub(crate) fn with_failures(mut self, failures: crate::clis::Failures) -> Self {
+        self.failures = failures;
+        self
     }
 
     /// The same router where `cursor-agent` is Cursor CLI or not. It is told what is
@@ -480,10 +509,7 @@ impl QuotaRouter {
             return Err(no_agent("no agent can be Chef now".into(), &refused, true));
         };
         Ok(Agent {
-            effort: Some(
-                pin.and_then(|p| p.effort)
-                    .unwrap_or(openchef_core::Effort::High),
-            ),
+            effort: Some(pin.and_then(|p| p.effort).unwrap_or(CHEF_EFFORT)),
             ..a
         })
     }
@@ -537,10 +563,7 @@ impl QuotaRouter {
             ));
         };
         Ok(Agent {
-            effort: Some(
-                pin.and_then(|p| p.effort)
-                    .unwrap_or(openchef_core::Effort::High),
-            ),
+            effort: Some(pin.and_then(|p| p.effort).unwrap_or(CHEF_EFFORT)),
             ..a
         })
     }
@@ -575,7 +598,7 @@ impl QuotaRouter {
     /// first configured agent of it a normal step may use (a pinned model narrows it,
     /// and any tier runs it, D-097),
     /// for Chef the first frontier agent; the effort is the pin, the agent's own, or
-    /// §7.4's for that column's profile.
+    /// §7.4's for that column's profile, for Chef the pin or [`CHEF_EFFORT`].
     pub(crate) fn preview(
         &self,
         models: &openchef_config::Models,
@@ -631,7 +654,11 @@ impl QuotaRouter {
                     plan,
                     health: Health::Green,
                     surplus: false,
-                    pin: pin.and_then(|p| p.effort).or(a.effort),
+                    pin: pin.and_then(|p| p.effort).or(if *target == Target::Chef {
+                        Some(CHEF_EFFORT)
+                    } else {
+                        a.effort
+                    }),
                 });
                 out.push(openchef_api::PreviewWire {
                     column: column.to_string(),
@@ -733,6 +760,7 @@ impl QuotaRouter {
             weight: phase
                 .and_then(|p| p.weights.get(&a.name).copied())
                 .unwrap_or(0),
+            track: 1.0,
         };
         // A full pool frees a slot when an attempt ends; route again shortly.
         // shortcut: counts come from attempt events, so two steps routed in the same
@@ -861,6 +889,11 @@ impl QuotaRouter {
         let mut cands = Vec::new();
         let mut refused = Vec::new();
         let models = self.models();
+        let record = self
+            .config()
+            .memory
+            .enabled
+            .then(|| (self.tracks(), classify_work(&step.title, &step.files)));
         // Chef's model keeps the step on its CLI (D-092, #484); the `/model` matrix then
         // picks the agent there.
         let runtime = runtime.or_else(|| {
@@ -894,6 +927,9 @@ impl QuotaRouter {
                 continue;
             }
             let (mut c, r) = self.candidate(a, &view, now, exclude, false);
+            if let Some((tracks, work)) = &record {
+                c.track = tracks.factor(&a.name, *work);
+            }
             refused.extend(r);
             if !c.excluded
                 && let Some(home) = self.kept_home(task, a)
@@ -935,13 +971,11 @@ impl QuotaRouter {
                 // D-097: a CLI Chef or the user chose takes any of its agents' tiers.
                 any_tier: runtime.is_some(),
             };
-            let decided = {
-                let mut counters = self.counters.lock().unwrap_or_else(PoisonError::into_inner);
-                choose(req, &cands, &mut counters)
-            };
-            decided
-                .map_err(|e| no_agent(e.to_string(), &refused, quota_bound(&cands)))?
-                .agent
+            self.choose(req, &cands, &self.counters, |a| {
+                self.with_task_model(task, a.clone()).model
+            })
+            .map_err(|e| no_agent(e.to_string(), &refused, quota_bound(&cands)))?
+            .agent
         };
         let Some(a) = self.agents.iter().find(|a| a.name == pick) else {
             return Err(no_agent(
@@ -951,6 +985,29 @@ impl QuotaRouter {
             ));
         };
         Ok(self.with_task_model(task, self.effort(a, importance, &view, now)))
+    }
+
+    /// [`choose`], first among the agents whose account did not just refuse a turn of the
+    /// model they would run: it would refuse the next one too, and a review lost its
+    /// turn to each. When nobody else can work they are tried again.
+    fn choose(
+        &self,
+        req: Request,
+        cands: &[Candidate],
+        counters: &Mutex<Counters>,
+        model: impl Fn(&Agent) -> Option<String>,
+    ) -> Result<openchef_router::Decision, openchef_router::NoCandidate> {
+        let now = self.quota.now();
+        let refused = |c: &Candidate| {
+            let agent = self.agents.iter().find(|a| a.name == c.agent);
+            let cli = self.cli_of.get(&c.agent);
+            agent
+                .zip(cli)
+                .is_some_and(|(a, cli)| self.failures.refuses(cli, model(a).as_deref(), now))
+        };
+        let working: Vec<Candidate> = cands.iter().filter(|c| !refused(c)).cloned().collect();
+        let mut counters = counters.lock().unwrap_or_else(PoisonError::into_inner);
+        choose(req, &working, &mut counters).or_else(|_| choose(req, cands, &mut counters))
     }
 
     /// Whether Chef's pick for `task` only waits for a free session, which comes soon
@@ -1109,14 +1166,9 @@ impl Router for QuotaRouter {
             importance,
             any_tier: false,
         };
-        let decided = {
-            let mut counters = self
-                .review_counters
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            choose(req, &cands, &mut counters)
-        };
-        let pick = decided
+        let model = |a: &Agent| self.user_model(a).or_else(|| a.model.clone());
+        let pick = self
+            .choose(req, &cands, &self.review_counters, model)
             .map_err(|e| {
                 no_agent(
                     format!("no agent outside {avoid}: {e}"),
@@ -1135,7 +1187,7 @@ impl Router for QuotaRouter {
         // The user's own `/model` pin holds for reviewers too; Chef's pick for the task
         // is about the work, not its review.
         let a = self.effort(a, importance, &view, now);
-        let model = self.user_model(&a).or_else(|| a.model.clone());
+        let model = model(&a);
         Ok(Agent { model, ..a })
     }
 }
@@ -1274,6 +1326,7 @@ mod tests {
             chef: openchef_config::Chef::default(),
             sandbox: openchef_config::Sandbox::default(),
             retention: openchef_config::Retention::default(),
+            memory: openchef_config::Memory::default(),
             clis_off: std::collections::BTreeSet::new(),
         }
     }
@@ -1351,6 +1404,35 @@ mod tests {
             err.reason
         );
         assert!(!err.quota, "waiting does not help");
+    }
+
+    /// D-146: between agents with about the same quota left, the one whose work failed
+    /// often comes second; with the memory off, its record does not count.
+    #[test]
+    fn a_poor_track_record_gives_the_step_to_the_other_agent() {
+        let mut cfg = config(Strategy::Auto);
+        let q = Arc::new(FakeQuota::default());
+        q.set("claude-max", 0.1, H4);
+        q.set("chatgpt", 0.1, H4);
+        let quota = || Arc::clone(&q) as Arc<dyn QuotaSource>;
+        let first = |r: &QuotaRouter| route(r, Importance::Normal, None, &[]).unwrap().name;
+        let r = QuotaRouter::new(&cfg, quota());
+        let favourite = first(&r);
+        let failed = openchef_store::FinishedAttempt {
+            agent: favourite.clone(),
+            title: "s".into(),
+            files: Vec::new(),
+            verified: false,
+            findings: 1,
+        };
+        let record = crate::memory::Tracks::of(&vec![failed; 6]);
+        r.set_tracks(record.clone());
+        assert_ne!(first(&r), favourite);
+
+        cfg.memory.enabled = false;
+        let off = QuotaRouter::new(&cfg, quota());
+        off.set_tracks(record);
+        assert_eq!(first(&off), favourite);
     }
 
     #[test]
@@ -1798,6 +1880,38 @@ mod tests {
             )
             .expect_err("nobody is left");
         assert!(!none.quota, "no candidate at all is not a quota refusal");
+    }
+
+    /// An agent whose account refused a turn waits half an hour while another can work:
+    /// in a long trial every review it was given was lost. Alone it is tried again.
+    #[test]
+    fn an_agent_its_account_refuses_is_passed_over() {
+        use openchef_runtime::FailureKind::{Auth, NotInPlan};
+        let q = Arc::new(FakeQuota::default());
+        q.set("claude-max", 0.1, H4);
+        q.set("chatgpt", 0.9, H4);
+        let failures = crate::clis::Failures::default();
+        let r = QuotaRouter::new(
+            &config(Strategy::Auto),
+            Arc::clone(&q) as Arc<dyn QuotaSource>,
+        )
+        .with_failures(failures.clone());
+        let (task, step) = work(Importance::High, None);
+        let names = || {
+            let work = r.route(&task, &step, &[]);
+            let review = r.route_independent(&task, &step, &openchef_engine::Avoid::default());
+            [work, review].map(|a| a.unwrap_or_else(|e| panic!("{e}")).name)
+        };
+        assert_eq!(names(), ["opus", "opus"], "it has the most headroom");
+        failures.failed("claude", Some("fable"), NotInPlan, "no", NOW);
+        assert_eq!(names(), ["opus", "opus"], "it would run another model");
+        failures.failed("claude", None, NotInPlan, "no", NOW);
+        assert_eq!(names(), ["gpt", "gpt"]);
+        failures.failed("codex", None, Auth, "signed out", NOW);
+        assert_eq!(names(), ["opus", "opus"], "nobody works: as before");
+        failures.worked("codex", None);
+        failures.failed("claude", None, NotInPlan, "no", NOW - time::Duration::HOUR);
+        assert_eq!(names(), ["opus", "opus"], "the plan may be another one now");
     }
 
     /// An `auto` pool in yellow or red lowers the debate it pays for (§7.5, D-040).
@@ -2516,6 +2630,20 @@ mod tests {
             &[Target::Runtime(Runtime::Acp)],
         );
         assert!(p.iter().all(|c| c.effort != "none eligible"), "{p:?}");
+    }
+
+    /// Chef starts at one effort in every column, and the matrix shows that one (#704).
+    #[test]
+    fn preview_shows_the_effort_chef_starts_with() {
+        let cfg = config(Strategy::Ordered);
+        let r = QuotaRouter::new(&cfg, Arc::new(FakeQuota::default()) as Arc<dyn QuotaSource>);
+        let started = r.chef().unwrap().effort.unwrap().to_string();
+        let shown = r.preview(
+            &openchef_config::Models::default(),
+            &[openchef_config::Target::Chef],
+        );
+        assert_eq!(shown.len(), 3);
+        assert!(shown.iter().all(|x| x.effort == started), "{shown:?}");
     }
 
     #[test]

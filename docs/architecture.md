@@ -276,8 +276,10 @@ Rules every adapter must follow:
   server exposes only `ask_user`. Chef's own session (`own_setup`, D-133) loads the user's
   settings, connectors, skills and web tools instead (`--setting-sources user`, `--tools
   default`), never a repository's; ask rules on commands, edits, web tools and `mcp__*`
-  bring each use to the approver. Every session is told of the project's `CLAUDE.md` or
-  `AGENTS.md`, which neither kind loads.
+  bring each use to the approver. Its first turn does not wait for the user's connectors
+  (`CLAUDE_CODE_MCP_STARTUP_WAIT_MS=0`; else up to 30 s, because OpenChef passes a server of
+  its own): they connect meanwhile and Claude waits for the one it needs. Every session is
+  told of the project's `CLAUDE.md` or `AGENTS.md`, which neither kind loads.
 - **Turn correlation (D-009, D-012):** one `result` per user message; a turn ends on the
   result whose per-process `result_index` matches it. Interrupt waits for the owed
   result; if the message was still queued, or no result comes, the process is replaced.
@@ -392,6 +394,10 @@ for each step not yet verified:
 
 - **Retry message** always restates the step (title, prompt, files, verify command) and
   appends the failure output, so even a resumed or fresh session has full context.
+- **A step's `files`** are the plan's guess of what it changes, not a wall: when the step
+  cannot be finished without another file, the agent changes that one too and says so. A
+  step whose plan names files but that changed none is asked once; if it still changes
+  none, its attempt says `changed no file` and Chef sees it in `unchanged_steps`.
 - **Limits** (configurable): 2 retries per step, 30 min per turn, 10 min idle (no event),
   5 identical consecutive tool calls = loop → interrupt and retry with a note.
 - **Verification** runs in the workspace with a minimal environment and a timeout; output
@@ -607,7 +613,8 @@ above the table.
    (D-112); nits go to the report. The task is `reviewing` meanwhile. The verification is every
    distinct step command; a failure is a blocker. The fix round is one step appended to
    the plan (a plan has at most 7 steps, the audit may add an 8th); it is not reviewed
-   again, and the task is audited once (D-042).
+   again, and the task is audited once (D-042). When no such provider is free, or quota
+   lowered the depth, the audit is skipped and Chef reads the whole diff before it merges.
 
 **Circuit breakers** (always on):
 
@@ -620,7 +627,34 @@ above the table.
   are not admitted are skipped and recorded ("skipped for quota"); a blocker fix waits
   for quota like any implement turn (`waiting_quota`).
 - **Budget:** `[debate] max_turns_per_task` (default 2 × steps + 4) caps all review,
-  council and fix turns of one task together.
+  council and fix turns of one task together. The steps leave the last turn to the
+  integration audit; only an escalation may take it.
+
+### 7.6 Chef's memory (D-146)
+
+Three things from the past reach the agents. All are hints; none allows anything.
+
+- **Lessons.** When a task ends as `done` or `failed`, the daemon writes one note for its
+  project from what the store holds: the checks that passed, the steps with failed attempts
+  and the findings that were fixed. Chef writes its own with `remember`: one for a task
+  takes the place of the daemon's, one for the project is a note kept on purpose. A lesson
+  has up to 600 characters and no secrets. A project keeps 50; tasks' lessons go first, and
+  after 180 days. A planner gets up to five, at most 1500 bytes: up to three notes kept on
+  purpose, then the lessons that share words with the goal (FTS5). A new session of Chef
+  gets five of each project it talks about, the newest instead of the matching ones.
+- **Track record.** Per agent and kind of work (`bugfix`, `feature`, `refactor`, `test`,
+  `docs`, `general`; guessed from a step's files and title): finished attempts, those whose
+  checks passed, and the serious findings on them. An attempt that ran out of quota, was
+  stopped or never opened a session does not count. `list_models` tells Chef the record. The
+  `auto` strategy (§7.4) multiplies an agent's score by 0.7 to 1 for it, from five attempts
+  on.
+- **The user's answers.** How often the user allowed and refused each kind of request, for
+  a new session of Chef.
+
+The last two are read from the attempts, findings and requests of the last 90 days, not
+kept a second time. `/memory` and `openchef memory` show all of it, forget a lesson or
+everything, and turn the memory off (`[memory] enabled = false`): then nothing is written
+or read, and what it holds stays.
 
 ---
 
@@ -825,7 +859,8 @@ which spends no tokens (D-128):
   forward-only.
 - **Tables (v1):** `tasks`, `steps`, `attempts`, `sessions`, `turns`, `approvals`,
   `findings`, `quota_observations`, `usage`, `spend`, `flags`, `conversations`,
-  `messages`, `chef_moves`, `chef_actions`, `meta`, `schema_migrations`.
+  `messages`, `chef_moves`, `chef_actions`, `lessons`, `memory_cutoff`, `meta`,
+  `schema_migrations`.
 - **Logs:** each task's normalized events go to
   `~/.openchef/sessions/<task-id>/events.jsonl`, and each agent session's raw CLI lines
   to `~/.openchef/sessions/<task-id>/<attempt-id>-<n>/raw.jsonl` (`n` counts the
@@ -842,8 +877,10 @@ which spends no tokens (D-128):
   window (at least 31 days) and Chef's older logs go too, and so do the task's sandbox
   temp folder and a folder task's own cache. The task and step rows stay. A worktree
   whose work is not merged and changes files, or that holds work no commit has (D-139),
-  is kept, and so is everything of a task with a deferred request (D-142). The daemon
-  prunes once a day;
+  is kept, and so is everything of a task with a deferred request (D-142). The build
+  output in a finished task's worktrees (`target/`, `node_modules/` and the like, ignored
+  by git) goes sooner: when its work is merged, else after a day. The daemon prunes once
+  a day;
   `openchef gc` does it by hand (`--dry-run` shows it).
 
 ---
@@ -872,6 +909,7 @@ openchef deferred [approve|reject <id>]                # critical requests held 
 openchef report <task>                                 # what happened while away
 openchef attach <session>         # (planned, after v0.1) open the session in its native CLI (resume)
 openchef quota [--refresh]        # pools, windows, resets
+openchef memory [forget <id>|forget --all|on|off]      # what Chef learned (§7.6)
 openchef init                     # detect installed CLIs, create ~/.openchef/config.toml
 openchef doctor                   # versions, auth, protocol checks, probe health
 openchef daemon start|stop|status
@@ -899,7 +937,7 @@ review, merge) that fills in post-order, the current node pulsing while agents w
 `ctrl+b` hides the column and it hides itself below 100 columns. Opening a task shows its event stream (tool calls
 collapsed, diffs rendered) or its debate view (findings per round, who raised them, how
 they were resolved) in the centre. At the bottom: the input between two rules with slash
-commands (`/agent`, `/mode`, `/permissions`, `/layout`, `/quota`, `/clis`, `/help`); a mode line
+commands (`/agent`, `/mode`, `/permissions`, `/layout`, `/quota`, `/clis`, `/memory`, `/help`); a mode line
 with the permission mode the next task starts with (`shift+tab` cycles `manual →
 acceptEdits → plan → auto` as Claude Code; the start value is the settings'
 `defaultMode`; `bypassPermissions` and `dontAsk` only come from flags or settings) and its

@@ -247,6 +247,8 @@ pub struct Config {
     pub sandbox: Sandbox,
     /// How long a finished task's heavy parts are kept (`[retention]`, #252).
     pub retention: Retention,
+    /// Whether Chef's memory is on (`[memory]`, #334).
+    pub memory: Memory,
     /// The CLIs the user turned off (`[clis] off`, D-131), as [`Agent::runtime_name`]
     /// names them: their agents get no new work and are never Chef.
     pub clis_off: std::collections::BTreeSet<String>,
@@ -263,6 +265,23 @@ pub struct Retention {
 impl Default for Retention {
     fn default() -> Self {
         Self { days: 30 }
+    }
+}
+
+/// `[memory]` (#334): whether Chef keeps and uses its memory (project lessons, agent
+/// scorecards, the user's habits).
+///
+/// When this is off, nothing new is written to Chef's memory and nothing is read into
+/// prompts; notes already stored stay until the user deletes them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Memory {
+    /// Chef's memory is on; `true` unless set.
+    pub enabled: bool,
+}
+
+impl Default for Memory {
+    fn default() -> Self {
+        Self { enabled: true }
     }
 }
 

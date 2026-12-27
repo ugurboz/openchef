@@ -80,7 +80,7 @@ impl Run<'_> {
         while critics.len() < wanted(self, *level) {
             step.importance = level.importance();
             if !self.debate_left(0).await? {
-                why = self.budget_reason();
+                why = self.budget_reason(0);
                 break;
             }
             let agent = match self
@@ -286,7 +286,7 @@ impl Run<'_> {
                 self.notice(
                     0,
                     Some(a.id),
-                    format!("no revision: {}", self.budget_reason()),
+                    format!("no revision: {}", self.budget_reason(0)),
                 );
                 return Ok(None);
             }

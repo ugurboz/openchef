@@ -88,6 +88,7 @@ impl Run<'_> {
         let mut spec =
             (self.e.cfg.spec_for)(&task, agent, a.role, self.grant.as_ref(), approved)
                 .map_err(|e| Error::Session(format!("session settings for {}: {e}", agent.name)))?;
+        self.prepare_sandbox(&task, agent, a).await?;
         let log_dir = self
             .e
             .cfg

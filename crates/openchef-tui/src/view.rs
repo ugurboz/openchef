@@ -699,13 +699,7 @@ fn welcome(app: &App, f: &mut Frame<'_>, area: Rect) {
             );
         }
     }
-    let (link_row, rows) = earlier_lines(app, &mut lines);
-    targets.extend(
-        rows.into_iter()
-            .enumerate()
-            .map(|(i, r)| (r, Target::Earlier(i))),
-    );
-    targets.push((link_row, Target::Chats));
+    earlier_lines(app, &mut lines, &mut targets);
     let icon = welcome_icon(app);
     // On a low terminal the lists matter more than the icon.
     let above = if icon.len() + lines.len() <= usize::from(area.height) {
@@ -809,37 +803,32 @@ fn lately_lines(app: &App, lines: &mut Vec<Line<'_>>, targets: &mut Vec<(usize, 
 /// The width of the home screen's list of earlier conversations.
 const EARLIER_WIDTH: usize = 60;
 
-/// The home screen's earlier conversations under a heading, then a link to all of
-/// them: the link's row and each conversation's.
-fn earlier_lines(app: &App, lines: &mut Vec<Line<'_>>) -> (usize, Vec<usize>) {
-    let mut rows = Vec::new();
-    lines.push(Line::raw(""));
-    if !app.earlier.is_empty() {
-        lines.push(Line::styled(format!("{:<EARLIER_WIDTH$}", "Earlier chats"), dim()).centered());
-        for c in &app.earlier {
-            let when = crate::chat::when(&c.updated_at, app.now, app.local_offset);
-            let room = EARLIER_WIDTH.saturating_sub(when.chars().count() + 3);
-            let label = first_line(c.name.as_deref().unwrap_or(&c.title), room);
-            rows.push(lines.len());
-            lines.push(
-                Line::from(vec![
-                    Span::styled("› ", Style::new().fg(ACCENT)),
-                    Span::raw(format!("{label:<room$}")),
-                    Span::styled(format!(" {when}"), dim()),
-                ])
-                .centered(),
-            );
-        }
-        lines.push(Line::raw(""));
+/// The home screen's earlier conversations under a heading, then a link to all of them;
+/// nothing in a folder without any.
+fn earlier_lines(app: &App, lines: &mut Vec<Line<'_>>, targets: &mut Vec<(usize, Target)>) {
+    if app.earlier.is_empty() {
+        return;
     }
-    let link = if app.earlier.is_empty() {
-        "Earlier chats ›"
-    } else {
-        "All chats ›"
-    };
-    let link_row = lines.len();
-    lines.push(Line::styled(format!("{link:<EARLIER_WIDTH$}"), Style::new().fg(ACCENT)).centered());
-    (link_row, rows)
+    lines.push(Line::raw(""));
+    lines.push(Line::styled(format!("{:<EARLIER_WIDTH$}", "Earlier chats"), dim()).centered());
+    for (i, c) in app.earlier.iter().enumerate() {
+        let when = crate::chat::when(&c.updated_at, app.now, app.local_offset);
+        let room = EARLIER_WIDTH.saturating_sub(when.chars().count() + 3);
+        let label = first_line(c.name.as_deref().unwrap_or(&c.title), room);
+        targets.push((lines.len(), Target::Earlier(i)));
+        lines.push(
+            Line::from(vec![
+                Span::styled("› ", Style::new().fg(ACCENT)),
+                Span::raw(format!("{label:<room$}")),
+                Span::styled(format!(" {when}"), dim()),
+            ])
+            .centered(),
+        );
+    }
+    lines.push(Line::raw(""));
+    targets.push((lines.len(), Target::Chats));
+    let all = format!("{:<EARLIER_WIDTH$}", "All chats ›");
+    lines.push(Line::styled(all, Style::new().fg(ACCENT)).centered());
 }
 
 /// The grid's rows: the first agent alone on top, up to three below.
@@ -1380,6 +1369,12 @@ fn modal_text(
             "/settings — saved in config.toml".to_owned(),
             crate::settings::lines(values.as_deref(), *row, inner_width(area)),
         ),
+        Modal::Memory { data, row } => (
+            "/memory — what Chef learned".to_owned(),
+            crate::memory::lines(data.as_deref(), *row, inner_width(area), &|at| {
+                crate::chat::when(at, app.now, app.local_offset)
+            }),
+        ),
         Modal::Plan {
             id,
             plan,
@@ -1433,6 +1428,18 @@ fn modal(app: &App, m: &crate::app::Modal, frame: &mut Frame<'_>, home: Rect, ar
         })
         .collect();
     choice_hits(app, &body, r);
+    // The chat's words cut in half on both sides of a centred box read as noise.
+    if !matches!(
+        m,
+        crate::app::Modal::Menu { .. } | crate::app::Modal::Projects { .. }
+    ) {
+        let beside = Rect {
+            x: home.x,
+            width: home.width,
+            ..r
+        };
+        frame.render_widget(Clear, beside);
+    }
     frame.render_widget(Clear, r);
     frame.render_widget(Paragraph::new(body).block(block), r);
 }
@@ -1476,6 +1483,7 @@ fn modal_place(m: &crate::app::Modal, home: Rect, area: Rect, size: (u16, u16)) 
         | crate::app::Modal::Model { .. }
         | crate::app::Modal::Resume { .. }
         | crate::app::Modal::Settings { .. }
+        | crate::app::Modal::Memory { .. }
         | crate::app::Modal::Sandbox { .. }
         | crate::app::Modal::Away { .. }
         | crate::app::Modal::Quick { .. }

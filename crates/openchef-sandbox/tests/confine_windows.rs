@@ -356,6 +356,55 @@ fn exit_codes_and_stdin_pass_through() {
     release(&policy(&f)).unwrap();
 }
 
+/// The ACL of `path` names a capability, which only the sandbox's ACEs do.
+fn opened(path: &Path) -> bool {
+    let out = Command::new(system32().join("icacls.exe"))
+        .arg(path)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "icacls: {}", text(&out.stderr));
+    text(&out.stdout).contains("S-1-15-3-1024-")
+}
+
+/// #717: a preparation killed in the middle of its walk leaves the root without its ACE,
+/// so the next one walks again and a confined command reads the last file.
+#[test]
+fn a_preparation_cut_off_is_done_again() {
+    let f = fixture();
+    for d in 0..50 {
+        let sub = f.ws.join(format!("d{d:02}"));
+        std::fs::create_dir_all(&sub).unwrap();
+        for n in 0..100 {
+            std::fs::write(sub.join(format!("f{n:02}.txt")), "deep").unwrap();
+        }
+    }
+    let first = f.ws.join("d00").join("f00.txt");
+    let last = f.ws.join("d49").join("f99.txt");
+    let json = serde_json::to_string(&policy(&f)).unwrap();
+    let prepare = || {
+        Command::new(HELPER)
+            .args([HELPER_COMMAND, "--prepare", &json])
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    let mut cut = prepare();
+    while !opened(&first) {
+        assert!(cut.try_wait().unwrap().is_none(), "ended before its walk");
+    }
+    cut.kill().unwrap();
+    cut.wait().unwrap();
+    assert!(!opened(&f.ws), "the root has its ACE before the walk ended");
+
+    let out = prepare().wait_with_output().unwrap();
+    succeeds(&out, "the second preparation");
+    assert!(opened(&f.ws) && opened(&last));
+    let out = confined(&f, r"type d49\f99.txt");
+    succeeds(&out, "reading the last file");
+    assert_eq!(text(&out.stdout), "deep");
+    release(&policy(&f)).unwrap();
+}
+
 #[test]
 fn helper_refuses_bad_input() {
     let f = fixture();

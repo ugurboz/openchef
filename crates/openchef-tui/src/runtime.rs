@@ -296,6 +296,9 @@ const fn repeated(cmd: &Cmd) -> bool {
         | Cmd::Projects(_)
         | Cmd::GetConfig
         | Cmd::SetConfig(_)
+        | Cmd::GetMemory
+        | Cmd::ForgetLesson(_)
+        | Cmd::SetMemory(_)
         | Cmd::SwitchCli(_)
         | Cmd::SandboxCheck
         | Cmd::SetSandbox(_)
@@ -384,6 +387,9 @@ fn run_here(app: &App, c: Cmd, back: &mpsc::Sender<Msg>) -> Option<Cmd> {
         | Cmd::Projects(_)
         | Cmd::GetConfig
         | Cmd::SetConfig(_)
+        | Cmd::GetMemory
+        | Cmd::ForgetLesson(_)
+        | Cmd::SetMemory(_)
         | Cmd::SwitchCli(_)
         | Cmd::SandboxCheck
         | Cmd::SetSandbox(_)
@@ -649,6 +655,14 @@ async fn set_sandbox(client: &Client, on: bool) -> Result<bool, openchef_api::Er
     Ok(client.set_config(&c).await?.sandbox)
 }
 
+/// What Chef's memory holds now, also after a change to it.
+async fn memory_now(client: &Client) -> Msg {
+    match client.memory_list().await {
+        Ok(m) => Msg::Memory(Box::new(m)),
+        Err(e) => Msg::Failed(friendly(&e)),
+    }
+}
+
 /// Runs one daemon call; its answer or failure as a message.
 #[allow(clippy::too_many_lines, reason = "one short arm per daemon call")]
 async fn call(client: &Client, cmd: Cmd) -> Msg {
@@ -794,6 +808,15 @@ async fn call(client: &Client, cmd: Cmd) -> Msg {
         Cmd::GetConfig => match client.config().await {
             Ok(c) => Msg::Config(Box::new(c)),
             Err(e) => Msg::ConfigFailed(friendly(&e)),
+        },
+        Cmd::GetMemory => memory_now(client).await,
+        Cmd::ForgetLesson(id) => match client.memory_forget(id).await {
+            Ok(_) => memory_now(client).await,
+            Err(e) => failed(&e),
+        },
+        Cmd::SetMemory(on) => match client.memory_set(on).await {
+            Ok(_) => memory_now(client).await,
+            Err(e) => failed(&e),
         },
         Cmd::SetConfig(c) => config_set(client, client.set_config(&c).await).await,
         Cmd::SwitchCli(s) => config_set(client, client.switch_cli(&s).await).await,
@@ -1580,6 +1603,7 @@ mod tests {
         .unwrap();
         let mut app = crate::App {
             link: crate::Link::Up,
+            tasks: vec![plan.task.clone()],
             ..crate::App::default()
         };
         app.modal = Some(crate::Modal::Plan {
@@ -1589,6 +1613,8 @@ mod tests {
             choice: 0,
             note: crate::input::Line::default(),
         });
+        // The first tick may come before the key: it closes the box of a plan that waits no more.
+        sender.send(Msg::Tick).await.unwrap();
         sender
             .send(Msg::Key(crossterm::event::KeyCode::Char('2').into()))
             .await

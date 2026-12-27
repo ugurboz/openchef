@@ -20,6 +20,7 @@ mod escalating;
 mod events;
 pub mod plan;
 mod planning;
+mod preparing;
 mod prompts;
 mod recover;
 pub mod review;
@@ -36,7 +37,8 @@ pub use turn::MODEL_SWAP;
 pub mod verify;
 
 pub use engine::{
-    CheckVerify, Clock, Config, ConfineVerify, Engine, Error, Limits, PoolExhausted, Sleep, SpecFor,
+    CheckVerify, Clock, Config, ConfineVerify, Engine, Error, Lessons, Limits, PoolExhausted,
+    PrepareSandbox, Sleep, SpecFor, left_unchanged,
 };
 pub use events::{Discard, Event, EventKind, Sink};
 pub use router::{Agent, Avoid, Cooldown, NoAgent, Ordered, Router};

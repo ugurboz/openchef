@@ -284,6 +284,7 @@ impl App {
             Command::New => return self.new_conversation(),
             Command::Resume => return self.open_resume(),
             Command::Settings => return self.open_settings(),
+            Command::Memory => return self.open_memory(),
             Command::Sandbox => return self.open_sandbox(),
             Command::Quick => return self.open_quick(),
             Command::QuickAt("Mode") => return self.open_menu(crate::quick::Row::Mode),

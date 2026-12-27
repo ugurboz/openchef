@@ -26,6 +26,7 @@ use crate::approver::{ChefRoute, Granted, LateQueue, PolicyApprover};
 use crate::awake::{KeepAwake, store_count, system_hold};
 use crate::chef::{Chef, ChefTap, DaemonKitchen, Tee};
 use crate::env::session_env;
+use crate::memory::Memory;
 use crate::notify::desktop_notifier;
 use crate::policy::Policies;
 use crate::quota::{
@@ -138,6 +139,7 @@ async fn services(
     ));
     // One catalog: `/model` and Chef's `list_models` share its listings (#563).
     let catalog = crate::catalog::Catalog::shared(&cfg);
+    let memory = Memory::new(store.clone(), Arc::clone(&router));
     let hands = crate::chef::Hands {
         finder: Some(Arc::clone(&finder)),
         chat: Some(chat.clone()),
@@ -149,7 +151,9 @@ async fn services(
         config_file: Some(paths.config.clone()),
         away: Some(Arc::clone(&away)),
         copies: Some(chef_copies(&paths.shadow)),
+        memory: Some(memory.clone()),
     };
+    methods.extend(crate::memory::memory_methods(memory, paths.config.clone()));
     methods.extend(crate::chef::chef_methods(
         chef.clone(),
         Arc::clone(&router),
@@ -158,14 +162,7 @@ async fn services(
     methods.extend(crate::away::away_methods(away));
     methods.extend(crate::sandbox::system_check_methods());
     methods.extend(crate::clis::system_methods(failures));
-    let on_said: crate::chat::OnSaid = {
-        let chef = chef.clone();
-        Arc::new(move |said| {
-            let chef = chef.clone();
-            Box::pin(async move { chef.said(said).await })
-        })
-    };
-    methods.extend(crate::chat::chat_methods(chat, on_said));
+    methods.extend(crate::chat::chat_methods(chat, on_said(chef.clone())));
     answer_what_was_left(&service, &chef).await;
     methods.extend(crate::projects::project_methods(finder));
     methods.extend(crate::gc::start(&service, cfg.retention.days, &paths));
@@ -194,6 +191,14 @@ async fn services(
     Ok(Services {
         methods,
         on_stop: Some(on_stop),
+    })
+}
+
+/// Hands Chef what the user says.
+fn on_said(chef: Chef) -> crate::chat::OnSaid {
+    Arc::new(move |said| {
+        let chef = chef.clone();
+        Box::pin(async move { chef.said(said).await })
     })
 }
 
@@ -268,11 +273,12 @@ fn acp_commands(cfg: &Config) -> Arc<std::collections::BTreeMap<String, std::pat
 }
 
 /// The router over `cfg`'s agents, told which CLI `cursor-agent` is here (D-107).
-fn router(cfg: &Config, quota: &Quota) -> Arc<QuotaRouter> {
+fn router(cfg: &Config, quota: &Quota, failures: crate::clis::Failures) -> Arc<QuotaRouter> {
     let cursor = std::path::Path::new(crate::sandbox::CURSOR);
     Arc::new(
         QuotaRouter::new(cfg, Arc::new(quota.clone()))
-            .with_cursor_cli(openchef_runtime::cursor::is_cursor_cli(cursor)),
+            .with_cursor_cli(openchef_runtime::cursor::is_cursor_cli(cursor))
+            .with_failures(failures),
     )
 }
 
@@ -348,7 +354,7 @@ fn start_chef(
     router: &Arc<QuotaRouter>,
     quota: &Quota,
     runtimes: Runtimes,
-    (exe, token, tools): (PathBuf, String, crate::chef::ChefTools),
+    (exe, token, tools, memory): (PathBuf, String, crate::chef::ChefTools, Memory),
     (cell, chat): (
         &Arc<std::sync::OnceLock<Service>>,
         &Arc<std::sync::OnceLock<crate::chat::Chat>>,
@@ -367,6 +373,7 @@ fn start_chef(
             home: paths.home.clone(),
             token,
             tools: Arc::new(tools),
+            memory,
         }),
         runtimes,
         (&cfg.chef).into(),
@@ -433,7 +440,8 @@ fn build(
     let runtimes = runtimes(version, cfg);
     let chef_runtimes = runtimes.clone();
 
-    let router = router(cfg, quota);
+    let failures = crate::clis::Failures::default();
+    let router = router(cfg, quota, failures.clone());
     let policies = Policies::new(paths)?;
     let classes = unattended_classes(&cfg.unattended)?;
     let queue = LateQueue::default();
@@ -442,6 +450,7 @@ fn build(
     let sandboxes = sandboxes(cfg, paths, &policies, &exe)?;
     let cell = Arc::new(std::sync::OnceLock::new());
     let chat_cell = Arc::new(std::sync::OnceLock::new());
+    let memory = Memory::new(store.clone(), Arc::clone(&router));
     let chef = start_chef(
         cfg,
         paths,
@@ -452,6 +461,7 @@ fn build(
             exe.clone(),
             tokens.chef(),
             chef_tools(&policies, &classes, &queue, &away, &paths.shadow),
+            memory.clone(),
         ),
         (&cell, &chat_cell),
     );
@@ -480,6 +490,8 @@ fn build(
     // One name for the shadows, which the policies keep private (D-049).
     engine.shadow_root.clone_from(&paths.shadow);
     engine.debate = cfg.debate.clone();
+    engine.keep_finished = cfg.retention.days == 0;
+    engine.prepare_sandbox = Some(sandboxes.clone().preparation());
     engine.confine_verify = Some(Arc::new(move |t: &Task| sandboxes.verify(t)));
     engine.check_verify = Some(crate::verify::check(
         &policies,
@@ -488,11 +500,11 @@ fn build(
         chef.ready(),
         Arc::clone(&away),
     ));
+    engine.lessons = Some(memory.lessons());
     engine.pool_exhausted = Some({
         let q = quota.clone();
         Arc::new(move |pool: &str, until: Option<OffsetDateTime>| q.exhausted(pool, until))
     });
-    let failures = crate::clis::Failures::default();
     let service = Service::new(Deps {
         engine,
         event_dir: paths.sessions.clone(),
@@ -513,6 +525,7 @@ fn build(
             Arc::new(crate::chef::CapacityTap(Arc::clone(&router))),
             Arc::new(awake.tap()),
             Arc::new(crate::clis::FailureTap::new(failures.clone(), cfg)),
+            Arc::new(memory.tap()),
         ]))),
         sandbox_check: Some(Arc::new(|| {
             openchef_sandbox::check()
@@ -617,14 +630,13 @@ impl SessionDeps {
         let policy = self.policies.session(t, role)?;
         let mut env = session_env(&self.env, self.pools.get(&a.pool));
         // OpenCode has no sandbox of its own: its sessions are always confined (D-090).
-        let confine =
-            if t.backend == Backend::Sandbox || crate::sandbox::always_confined(&a.runtime) {
-                let c = self.sandboxes.session(t, &a.runtime)?;
-                env = with_env(env, c.env);
-                Some(c.confine)
-            } else {
-                None
-            };
+        let confine = if crate::sandbox::confined(t, &a.runtime) {
+            let c = self.sandboxes.session(t, &a.runtime)?;
+            env = with_env(env, c.env);
+            Some(c.confine)
+        } else {
+            None
+        };
         Ok(SessionSpec {
             dir: t.worktree.clone().unwrap_or_default(),
             model: None,
@@ -824,6 +836,7 @@ mod tests {
             chef: openchef_config::Chef::default(),
             sandbox: openchef_config::Sandbox::default(),
             retention: openchef_config::Retention::default(),
+            memory: openchef_config::Memory::default(),
             clis_off: std::collections::BTreeSet::new(),
         };
         let got = agents(&cfg);

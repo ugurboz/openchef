@@ -1017,6 +1017,74 @@ async fn open_failure_tries_another_agent() {
     );
 }
 
+/// The verify helper in `mode`, standing in for the sandbox's preparation (#717).
+fn preparation(h: &Harness, mode: &str) -> openchef_engine::PrepareSandbox {
+    let (program, mode) = (PathBuf::from(&h.verify), OsString::from(mode));
+    let mut env = minimal_env(std::env::vars_os(), &[]);
+    env.push((OsString::from("OPENCHEF_VERIFY_HELPER"), mode));
+    Arc::new(move |_: &Task, _: &Agent| {
+        Ok(Some(openchef_procs::Spec {
+            program: program.clone(),
+            env: env.clone(),
+            stderr: openchef_procs::Stderr::Piped,
+            ..openchef_procs::Spec::default()
+        }))
+    })
+}
+
+/// #717: a long preparation is shown, the agent does not start before it ends, and
+/// stopping the task stops it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_long_sandbox_preparation_is_shown_and_can_be_stopped() {
+    let mut h = harness().await;
+    h.cfg.prepare_sandbox = Some(preparation(&h, "sleep"));
+    let id = h.run_task().await;
+    let shutdown = CancellationToken::new();
+    let (trigger, sink) = (shutdown.clone(), Arc::clone(&h.sink));
+    drop(tokio::spawn(async move {
+        wait_for(|| {
+            sink.notices()
+                .iter()
+                .any(|n| n.contains("preparing the sandbox"))
+        })
+        .await;
+        trigger.cancel();
+    }));
+    assert!(matches!(
+        h.engine().run(&id, &shutdown).await,
+        Err(Error::Shutdown)
+    ));
+    assert!(h.claude.calls().is_empty(), "started before the sandbox");
+    h.no_live_sessions().await;
+}
+
+/// #717: the agent starts after a preparation that worked, without a word about it, and
+/// not at all after one that failed.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_starts_only_in_a_prepared_sandbox() {
+    let mut h = harness().await;
+    h.cfg.prepare_sandbox = Some(preparation(&h, "exit:0"));
+    h.claude.push([Turn::editing("", write_done)]);
+    let id = h.run_task().await;
+    h.run(&id).await.unwrap();
+    assert_eq!(h.task(&id).await.status, TaskStatus::Done);
+    assert!(h.sink.notices().is_empty(), "{:?}", h.sink.notices());
+
+    let mut h = harness().await;
+    h.cfg.prepare_sandbox = Some(preparation(&h, "stderr"));
+    let id = h.task_with(Some(&h.verify.clone()), Some("opus")).await;
+    h.run(&id).await.unwrap();
+    let t = h.task(&id).await;
+    let reason = t.reason.as_deref().unwrap_or("");
+    assert!(
+        t.status == TaskStatus::NeedsAttention
+            && reason.contains("prepare the sandbox")
+            && reason.contains("on stderr"),
+        "{t:?}"
+    );
+    assert!(h.claude.calls().is_empty());
+}
+
 /// Chef's own pick is no pin of the user's: another agent takes over from it as well.
 #[tokio::test(flavor = "multi_thread")]
 async fn open_failure_of_chefs_pick_tries_another_agent() {

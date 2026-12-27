@@ -90,6 +90,11 @@ pub type ConfineVerify = Arc<
         + Sync,
 >;
 
+/// The process that must end before `agent`'s next session of a task can start in the
+/// sandbox, or `None` when nothing is to be prepared (#717).
+pub type PrepareSandbox =
+    Arc<dyn Fn(&Task, &Agent) -> Result<Option<openchef_procs::Spec>, String> + Send + Sync>;
+
 /// Decides whether a verification command the planner wrote may run in `task`'s
 /// workspace (#206), with the checks an agent's shell command gets: `Err` says why not,
 /// and the command does not run. It may wait for Chef to decide a critical one (D-094);
@@ -97,6 +102,10 @@ pub type ConfineVerify = Arc<
 pub type CheckVerify = Arc<
     dyn Fn(&Task, &str, &CancellationToken) -> BoxFuture<'static, Result<(), String>> + Send + Sync,
 >;
+
+/// What earlier tasks taught about the project of a task, for its planner; empty when
+/// nothing is known (#334).
+pub type Lessons = Arc<dyn Fn(&Task) -> BoxFuture<'static, String> + Send + Sync>;
 
 /// Learns that a pool ran out of quota until a time (`None`: unknown), so routing can
 /// cool it down (§10.3).
@@ -117,6 +126,9 @@ pub struct Config {
     pub router: Arc<dyn Router>,
     /// Session settings per agent and task.
     pub spec_for: SpecFor,
+    /// Prepares the sandbox before a session starts, so that the CLI's start limit
+    /// measures only the CLI; `None` prepares nothing.
+    pub prepare_sandbox: Option<PrepareSandbox>,
     /// The environment of verification commands (see [`crate::verify::minimal_env`]).
     pub verify_env: Vec<(OsString, OsString)>,
     /// The sandbox for a sandboxed task's verification commands, with the variables
@@ -125,6 +137,8 @@ pub struct Config {
     /// Checks a pipeline's verification commands, which the planner wrote, before each
     /// run; `None` runs them unchecked.
     pub check_verify: Option<CheckVerify>,
+    /// Lessons for the planner; `None` tells it nothing.
+    pub lessons: Option<Lessons>,
     /// `~/.openchef/worktrees`.
     pub worktree_root: PathBuf,
     /// `~/.openchef/shadow`: private git directories of folder tasks (D-049).
@@ -133,6 +147,8 @@ pub struct Config {
     pub user_home: Option<PathBuf>,
     /// `~/.openchef/sessions`.
     pub session_root: PathBuf,
+    /// `[retention] days = 0`: nothing a finished task left is removed.
+    pub keep_finished: bool,
     /// Limits.
     pub limits: Limits,
     /// Debate depth and budget (§7.5, D-040).
@@ -162,13 +178,16 @@ impl Config {
             runtimes,
             router,
             spec_for,
+            prepare_sandbox: None,
             verify_env: Vec::new(),
             confine_verify: None,
             check_verify: None,
+            lessons: None,
             worktree_root: home.join("worktrees"),
             shadow_root: home.join("shadow"),
             user_home: std::env::home_dir(),
             session_root: home.join("sessions"),
+            keep_finished: false,
             limits: Limits::default(),
             debate: openchef_core::Debate::default(),
             pool_exhausted: None,
@@ -727,6 +746,13 @@ pub(crate) fn open_shadow(
 
 /// What a done task that changed no file says beside its status (#679).
 pub(crate) const CHANGED_NOTHING: &str = "changed no file";
+
+/// Whether an attempt with this outcome ended a step that made none of the changes its
+/// plan expects.
+#[must_use]
+pub fn left_unchanged(outcome: &str) -> bool {
+    outcome.ends_with(CHANGED_NOTHING)
+}
 
 /// Whether a task surely changed no file: a step commit is made even for a step
 /// that only looked, so there is nothing to merge or undo. `false` when unsure.

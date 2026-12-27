@@ -13,12 +13,17 @@ use openchef_config::acp_registry::Found;
 use openchef_engine::{Event, EventKind, Sink};
 use openchef_runtime::linerpc::RpcError;
 use openchef_runtime::{BoxFuture, EventBody, FailureKind};
+use time::OffsetDateTime;
 
 /// What `clis/check` runs: the system's check in the daemon, a fake one in tests.
 pub type Check = Arc<dyn Fn() -> BoxFuture<'static, Result<ClisCheckWire, String>> + Send + Sync>;
 
 /// How long each step of an ACP handshake may take, as in `doctor`.
 const ACP_WAIT: Duration = Duration::from_secs(10);
+
+/// How long an account failure keeps the router off its agent. The user may sign in or
+/// change the plan meanwhile, and only another turn can tell.
+const PASS_OVER: time::Duration = time::Duration::minutes(30);
 
 /// `clis/check` against this machine's CLIs, with the account failures `failures`
 /// holds.
@@ -38,15 +43,29 @@ pub(crate) fn system_methods(failures: Failures) -> HashMap<String, crate::Metho
 /// pass while every prompt fails (#593). A turn on the CLI that works clears its
 /// login failure, and the plan failure of the model it ran.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct Failures(Arc<Mutex<Vec<CliFailureWire>>>);
+pub(crate) struct Failures(Arc<Mutex<Vec<Failed>>>);
+
+/// One account failure and when its turn failed.
+#[derive(Debug)]
+struct Failed {
+    failure: CliFailureWire,
+    at: OffsetDateTime,
+}
 
 impl Failures {
-    fn lock(&self) -> MutexGuard<'_, Vec<CliFailureWire>> {
+    fn lock(&self) -> MutexGuard<'_, Vec<Failed>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Records a turn's failure on `cli`, if the account caused it.
-    pub(crate) fn failed(&self, cli: &str, model: Option<&str>, kind: FailureKind, message: &str) {
+    pub(crate) fn failed(
+        &self,
+        cli: &str,
+        model: Option<&str>,
+        kind: FailureKind,
+        message: &str,
+        at: OffsetDateTime,
+    ) {
         let model = match kind {
             // A login is the whole CLI's, whatever model the turn ran.
             FailureKind::Auth => None,
@@ -61,18 +80,23 @@ impl Failures {
             | FailureKind::Unknown => return,
         };
         let mut all = self.lock();
-        all.retain(|f| !(f.cli == cli && f.kind == kind && f.model == model));
-        all.push(CliFailureWire {
-            cli: cli.to_owned(),
-            model,
-            kind,
-            message: message.to_owned(),
+        all.retain(|Failed { failure: f, .. }| {
+            !(f.cli == cli && f.kind == kind && f.model == model)
+        });
+        all.push(Failed {
+            failure: CliFailureWire {
+                cli: cli.to_owned(),
+                model,
+                kind,
+                message: message.to_owned(),
+            },
+            at,
         });
     }
 
     /// A turn on `cli` running `model` worked.
     pub(crate) fn worked(&self, cli: &str, model: Option<&str>) {
-        self.lock().retain(|f| {
+        self.lock().retain(|Failed { failure: f, .. }| {
             f.cli != cli || (f.kind == FailureKind::NotInPlan && f.model.as_deref() != model)
         });
     }
@@ -80,7 +104,18 @@ impl Failures {
     /// Every failure that stands, oldest first.
     #[must_use]
     pub(crate) fn list(&self) -> Vec<CliFailureWire> {
-        self.lock().clone()
+        self.lock().iter().map(|f| f.failure.clone()).collect()
+    }
+
+    /// Whether the account refused a turn of `model` on `cli` shortly before `now`, so
+    /// that the next one would most likely fail as well.
+    #[must_use]
+    pub(crate) fn refuses(&self, cli: &str, model: Option<&str>, now: OffsetDateTime) -> bool {
+        self.lock().iter().any(|Failed { failure: f, at }| {
+            f.cli == cli
+                && (f.kind == FailureKind::Auth || f.model.as_deref() == model)
+                && now - *at < PASS_OVER
+        })
     }
 }
 
@@ -96,19 +131,25 @@ impl FailureTap {
     /// The tap for `cfg`'s agents.
     #[must_use]
     pub(crate) fn new(failures: Failures, cfg: &openchef_config::Config) -> Self {
-        let cli_of = cfg
-            .agents
-            .iter()
-            .map(|(name, a)| {
-                let cli = a
-                    .acp
-                    .as_ref()
-                    .map_or_else(|| a.runtime.as_str().to_owned(), |c| c.id.clone());
-                (name.clone(), cli)
-            })
-            .collect();
-        Self { failures, cli_of }
+        Self {
+            failures,
+            cli_of: cli_of(cfg),
+        }
     }
+}
+
+/// The CLI each of `cfg`'s agents runs on: its runtime, or its ACP agent's id.
+pub(crate) fn cli_of(cfg: &openchef_config::Config) -> BTreeMap<String, String> {
+    cfg.agents
+        .iter()
+        .map(|(name, a)| {
+            let cli = a
+                .acp
+                .as_ref()
+                .map_or_else(|| a.runtime.as_str().to_owned(), |c| c.id.clone());
+            (name.clone(), cli)
+        })
+        .collect()
 }
 
 impl Sink for FailureTap {
@@ -126,7 +167,7 @@ impl Sink for FailureTap {
         let model = ev.model.as_deref();
         match &r.body {
             EventBody::TurnCompleted(_) => self.failures.worked(cli, model),
-            EventBody::TurnFailed(f) => self.failures.failed(cli, model, f.kind, &f.message),
+            EventBody::TurnFailed(f) => self.failures.failed(cli, model, f.kind, &f.message, ev.at),
             EventBody::Text(_)
             | EventBody::ToolCall(_)
             | EventBody::ToolResult(_)

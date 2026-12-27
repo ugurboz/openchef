@@ -235,6 +235,7 @@ impl App {
                 | Modal::Model { .. }
                 | Modal::Resume { .. }
                 | Modal::Settings { .. }
+                | Modal::Memory { .. }
                 | Modal::Quick { .. },
             )
             | None => {}
@@ -339,6 +340,7 @@ impl App {
             }) => self.pick_key(k.code, settings, (row, column), at),
             Some(Modal::Resume { list, at }) => self.resume_key(k.code, list, at),
             Some(Modal::Settings { values, row }) => self.settings_key(k, values, row),
+            Some(Modal::Memory { data, row }) => self.memory_key(k, data, row),
             Some(Modal::Sandbox { check, choice }) => self.sandbox_key(k.code, check, choice),
             Some(Modal::Away { choice }) => self.away_key(k.code, choice),
             Some(Modal::Projects { list, at }) => self.projects_key(k.code, list, at),
@@ -428,6 +430,7 @@ impl App {
                 Modal::Model { .. }
                 | Modal::Resume { .. }
                 | Modal::Settings { .. }
+                | Modal::Memory { .. }
                 | Modal::Quick { .. },
             )
             | None => false,

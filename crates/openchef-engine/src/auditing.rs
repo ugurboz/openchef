@@ -200,7 +200,7 @@ impl Run<'_> {
         let mut lost: Option<String> = None;
         loop {
             if !self.debate_left(0).await? {
-                let why = self.budget_reason();
+                let why = self.budget_reason(0);
                 self.audit_skipped(&why);
                 return Ok(Reviewed::Skipped(why));
             }

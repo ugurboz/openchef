@@ -3,19 +3,19 @@ source: crates/openchef-tui/tests/app.rs
 expression: "screen(&app, 100, 20)"
 ---
  ◉ OpenChef                           Chat    Agents •    Work                           + New chat
-                                ○                               │ Tasks
-                            ╭───┴───╮                           │ ● add rate limiting
+                                                                │ Tasks
+                                ○                               │ ● add rate limiting
        ┌ request 7 ─────────────────────────────────────┐       │ ✓ older but finished
        │ Bash command · opus · task aaaaaaaaa1          │       │
        │                                                │       │
        │ Chef allowed: cargo test — tests are routine   │       │
-  What │                                                │k with │
+       │                                                │       │
        │ ❯ 1. Let it run (1s)                           │       │
        │   2. Stop                                      │       │
        └────────────────────────────────────────────────┘       │
+           › add a refund when a booking is cancelled           │
            › fix the flaky login test                           │
                                                                 │
-  Earlier chats ›                                               │
 
 ╭──────────────────────────────────────────────────────────────────────────────────────────────────╮
 │ › talk to Chef, or / for commands                                                             ↑  │

@@ -10,7 +10,8 @@ pub(super) const MAX_REASON: usize = 500;
 /// The longest text Chef may give an agent: exact instructions do not fit a reason.
 const MAX_TEXT: usize = 4_000;
 
-/// How often Chef has one stopped task tried again before it is the user's (D-108).
+/// How often Chef has a stopped task tried again, with no step done since, before it is
+/// the user's (D-108).
 const MAX_RETRIES: usize = 2;
 
 /// Carries out Chef's tool calls after checking them (D-046): every call names a
@@ -40,6 +41,9 @@ pub(crate) struct Hands {
     /// Chef's copies of the folders it changed, for `undo_chef_change` (D-126); `None`
     /// where the daemon keeps none.
     pub(crate) copies: Option<Arc<super::Copies>>,
+    /// Where `remember` keeps what Chef learned (#334); `None` where the daemon keeps
+    /// nothing.
+    pub(crate) memory: Option<crate::memory::Memory>,
 }
 
 #[derive(serde::Deserialize, Default)]
@@ -346,14 +350,7 @@ impl Hands {
             "start_task" => self.start(&s, &me, &a).await,
             "task_status" => task_status(&s, &a).await,
             "council_plans" => council_plans(&s, &a).await,
-            "list_models" => {
-                let catalog = self.catalog.as_ref().ok_or("no model list here")?;
-                Ok(format!(
-                    "{}{}",
-                    crate::catalog::describe(&catalog.current().await),
-                    catalog.describe_capabilities()
-                ))
-            }
+            "list_models" => self.list_models().await,
             "approve_plan" => self.approve_plan(&s, &me, &a).await,
             "merge_task" => self.merge_task(&s, &me, &a).await,
             "goal_missed" => {
@@ -365,6 +362,7 @@ impl Hands {
             }
             "take_back" => take_back(&s, &me, &a).await,
             "undo_chef_change" => self.undo_chef_change(&a).await,
+            "remember" => self.remember(&s, &a).await,
             "nominate_successor" => {
                 let why = text_of(tool, "reason", a.reason.as_deref())?;
                 let agent = a.agent.clone().ok_or("nominate_successor needs an agent")?;
@@ -420,6 +418,23 @@ fn moves(a: &Args) -> bool {
         .any(|v| v.as_deref().is_some_and(|v| !v.trim().is_empty()))
 }
 
+/// How often Chef had the task tried again since its last step was verified: a long task
+/// that stops on several steps is not one that is stuck.
+pub(super) fn tried(
+    steps: &[openchef_core::Step],
+    done: &[openchef_store::ChefActionRow],
+) -> usize {
+    let verified = steps
+        .iter()
+        .filter(|s| s.status == openchef_core::StepStatus::Verified)
+        .map(|s| s.updated_at)
+        .max();
+    done.iter()
+        .filter(|c| did(c, "retry"))
+        .filter(|c| verified.is_none_or(|v| c.at > v))
+        .count()
+}
+
 impl Hands {
     /// `retry` (D-108): a task that stopped goes on with Chef's advice, on another agent
     /// when Chef names one.
@@ -428,12 +443,12 @@ impl Hands {
         let id = task_of(TOOL, a)?;
         let why = text_of(TOOL, "reason", a.reason.as_deref())?;
         let advice = text_of(TOOL, "text", a.text.as_deref())?;
-        let done = s.get(&id).await.map_err(|e| e.to_string())?.chef;
-        let tried = done.iter().filter(|c| did(c, TOOL)).count();
+        let d = s.get(&id).await.map_err(|e| e.to_string())?;
+        let tried = tried(&d.steps, &d.chef);
         if tried >= MAX_RETRIES {
             return Err(format!(
-                "task {id} was already tried again {tried} times: tell the user with say what \
-                 is wrong and what you suggest"
+                "task {id} was already tried again {tried} times and no step was done since: \
+                 tell the user with say what is wrong and what you suggest"
             ));
         }
         let pick = match self.chef_model(a, None).await? {
@@ -467,6 +482,37 @@ impl Hands {
                 .await,
         );
         Ok(format!("task {id} goes on{on}"))
+    }
+
+    /// The models, what each agent takes in, and how the agents did so far.
+    async fn list_models(&self) -> Result<String, String> {
+        let catalog = self.catalog.as_ref().ok_or("no model list here")?;
+        let mut out = crate::catalog::describe(&catalog.current().await);
+        out.push_str(&catalog.describe_capabilities());
+        if let Some(memory) = &self.memory {
+            out.push_str(&memory.of_agents());
+        }
+        Ok(out)
+    }
+
+    /// `remember`: keeps a lesson about the conversation's project, or about a task's, in
+    /// place of the one OpenChef wrote for it (#334).
+    async fn remember(&self, s: &Service, a: &Args) -> Result<String, String> {
+        const TOOL: &str = "remember";
+        let text = text_of(TOOL, "text", a.text.as_deref())?;
+        let memory = self.memory.as_ref().ok_or("there is no memory here")?;
+        if a.task.is_some() {
+            let id = task_of(TOOL, a)?;
+            let root = s.get(&id).await.map_err(|e| e.to_string())?.task.repo_root;
+            memory.remember(&root, Some(&id), &text).await?;
+        } else {
+            let id = a
+                .conversation
+                .ok_or("remember needs a conversation or a task")?;
+            let (c, _) = s.conversation(id, 0).await.map_err(|e| e.to_string())?;
+            memory.remember(&c.folder, None, &text).await?;
+        }
+        Ok("remembered for this project".to_owned())
     }
 
     /// D-126: puts a folder back as it was before Chef's last turn that changed it.

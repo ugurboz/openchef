@@ -56,6 +56,8 @@ fn unparsable(reason: impl Into<String>) -> Error {
 
 /// Most nested `sh -c` levels followed.
 const MAX_DEPTH: usize = 4;
+/// Stands for a loop, group or condition that has redirects of its own.
+pub(crate) const COMPOUND: &str = "(compound)";
 
 /// Longest command line parsed; longer ones are unparsable (ask).
 pub const MAX_LEN: usize = 64 * 1024;
@@ -260,7 +262,7 @@ impl Walker {
                     && !list.0.is_empty()
                 {
                     let mut s = Simple {
-                        args: vec!["(compound)".to_owned()],
+                        args: vec![COMPOUND.to_owned()],
                         ..Simple::default()
                     };
                     for r in &list.0 {
