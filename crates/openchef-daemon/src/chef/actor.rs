@@ -376,12 +376,7 @@ impl Actor {
         match ev.kind {
             EventKind::AttemptStarted => {
                 if let Some(a) = ev.attempt {
-                    let idle = self
-                        .last_turn
-                        .is_none_or(|t| t.elapsed() >= self.settings.heartbeat);
-                    if self.attempts.is_empty() && idle {
-                        self.last_turn = Some(Instant::now());
-                    }
+                    self.work_began();
                     let agent = ev.agent.clone().unwrap_or_default();
                     self.attempts.insert(a, (ev.task.to_string(), place, agent));
                 }
@@ -525,6 +520,17 @@ impl Actor {
 
     pub(super) fn want(&mut self, why: String) {
         self.pending.insert(why);
+    }
+
+    /// An attempt begins: after a quiet time the heartbeat counts from here, because
+    /// work that has just begun has nothing to look at.
+    fn work_began(&mut self) {
+        let quiet = self
+            .last_turn
+            .is_none_or(|t| t.elapsed() >= self.settings.heartbeat);
+        if self.attempts.is_empty() && quiet {
+            self.last_turn = Some(Instant::now());
+        }
     }
 
     /// Stalls and the heartbeat; nothing while no attempt runs.
