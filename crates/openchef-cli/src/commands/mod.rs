@@ -176,7 +176,7 @@ pub(crate) fn dispatch(
         Some(Command::Chef(args)) => chef::run(out, &paths()?, &args),
         Some(Command::Away(args)) => away::run(out, &paths()?, &args),
         Some(Command::Gc(args)) => gc::run(out, &paths()?, &args),
-        Some(Command::Chat(args)) => chat::run(out, deps, &paths()?, &args),
+        Some(Command::Chat(args)) => chat::run(out, err, deps, &paths()?, &args),
         Some(Command::Mcp {
             command: McpCommand::AskUser(args),
         }) => mcp::ask_user(deps, &paths()?, &args),

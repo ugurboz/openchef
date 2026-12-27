@@ -46,6 +46,7 @@ pub(crate) fn task_view(
         "last_tools": tools,
         "open_findings": open,
         "unchecked_steps": unchecked_steps(d),
+        "unchanged_steps": unchanged_steps(d),
         "debate_turns": format!("{}/{}", d.debate_turns.0, d.debate_turns.1),
         "plan_approved_by": plan_approved_by(d),
         "merged_into": merged_into,
@@ -62,6 +63,19 @@ pub(super) fn unchecked_steps(d: &openchef_engine::service::Detail) -> Vec<u32> 
                 && d.task.verify.is_none()
         })
         .map(|s| s.index)
+        .collect()
+}
+
+/// The finished steps that changed no file although their plan names files to change.
+fn unchanged_steps(d: &openchef_engine::service::Detail) -> Vec<u32> {
+    d.attempts
+        .iter()
+        .filter(|a| {
+            a.outcome
+                .as_deref()
+                .is_some_and(openchef_engine::left_unchanged)
+        })
+        .map(|a| a.step_index)
         .collect()
 }
 

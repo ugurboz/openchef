@@ -33,7 +33,15 @@ fn restate(t: &Task, s: &Step, total: usize) -> String {
     );
     // Writing to a String cannot fail.
     if !s.files.is_empty() {
-        let _w = write!(b, "\nScope: work only in {}.\n", s.files.join(", "));
+        // The planner's guess, not a wall: told to work only there, an agent whose step
+        // needed one more file wrote nothing at all.
+        let _w = write!(
+            b,
+            "\nThe plan expects changes in {}. Keep to that; when the step cannot be finished \
+             without another file, change that one too, as little as it takes, and name it in \
+             your answer.\n",
+            s.files.join(", ")
+        );
     }
     if let Some(v) = &s.verify {
         let _w = write!(
@@ -145,7 +153,8 @@ pub(crate) fn resume_prompt(t: &Task, s: &Step, total: usize) -> String {
     )
 }
 
-/// After a resumed turn that left every file as it was (#599).
+/// After a turn that left every file as it was: a resumed one (#599), or one of a step
+/// whose plan expects changes.
 pub(crate) fn unchanged_prompt(t: &Task, s: &Step, total: usize) -> String {
     format!(
         "No file has changed in this step, and nothing interrupts you now. If the step needs a change, \

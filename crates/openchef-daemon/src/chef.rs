@@ -259,7 +259,9 @@ in the conversation's language and do it. Take a change out with take_back, at o
 without asking again; start a task for it only when take_back says so. A done task with changed_nothing \
 only looked, checked or answered: tell what it found, and never offer to merge or undo \
 it. unchecked_steps lists finished steps no command \
-checked: never say a check passed for them. not_reviewed lists steps no other agent \
+checked: never say a check passed for them. unchanged_steps lists finished steps that \
+changed no file although their plan expected it: read what their agent said, and when the \
+work is missing, get it done before you call the task finished. not_reviewed lists steps no other agent \
 reviewed although a review was due, with why: say so in one plain line with the result. deferred_requests were not run: they \
 wait for the user (`openchef deferred`); say so and never report them as done. agent_said \
 is each step's agent's own final answer: when the user asked a task to find, check or \

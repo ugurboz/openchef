@@ -36,7 +36,8 @@ pub use turn::MODEL_SWAP;
 pub mod verify;
 
 pub use engine::{
-    CheckVerify, Clock, Config, ConfineVerify, Engine, Error, Limits, PoolExhausted, Sleep, SpecFor,
+    CheckVerify, Clock, Config, ConfineVerify, Engine, Error, Limits, PoolExhausted, Sleep,
+    SpecFor, left_unchanged,
 };
 pub use events::{Discard, Event, EventKind, Sink};
 pub use router::{Agent, Avoid, Cooldown, NoAgent, Ordered, Router};

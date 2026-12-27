@@ -323,7 +323,7 @@ fn start_daemon(
                     let mut methods = test_start_methods(service.clone());
                     methods.extend(service_methods(service));
                     let turn = Arc::new(std::sync::atomic::AtomicBool::new(false));
-                    let on_said = fake_chef(chat.clone(), Arc::clone(&turn));
+                    let on_said = fake_chef(chat.clone(), store.clone(), Arc::clone(&turn));
                     methods.extend(openchef_daemon::chat_methods(chat, on_said));
                     methods.insert(
                         openchef_api::METHOD_CHEF_STATUS.to_owned(),
@@ -365,17 +365,58 @@ fn start_daemon(
     (shutdown, thread)
 }
 
+/// Chef asks the user for one of its own commands, and answers once they allowed it.
+async fn answer_after_a_request(
+    chat: &openchef_daemon::Chat,
+    store: &Store,
+    conversation: i64,
+    text: &str,
+) {
+    let asked = store
+        .create_approval(openchef_store::NewApproval {
+            task_id: None,
+            conversation: Some(conversation),
+            agent: "Chef".into(),
+            kind: ApprovalKind::Command,
+            tool: Some("Bash".into()),
+            summary: "make demo".into(),
+            options: Vec::new(),
+            request: None,
+            expires_at: None,
+            chef: false,
+        })
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let yes = openchef_core::Decision {
+        status: ApprovalStatus::Allowed,
+        answer: None,
+        decided_by: openchef_core::DecidedBy::User,
+    };
+    store.decide_approval(asked.id, yes).await.unwrap();
+    chat.chef_said(conversation, text, Vec::new(), Vec::new(), None)
+        .await
+        .unwrap();
+}
+
 /// Chef for these tests: answers every message in its conversation, as `say` would.
 /// `turn` is on while it still works after its first message.
 fn fake_chef(
     chat: openchef_daemon::Chat,
+    store: Store,
     turn: Arc<std::sync::atomic::AtomicBool>,
 ) -> openchef_daemon::OnSaid {
     Arc::new(move |said| {
-        let chat = chat.clone();
+        let (chat, store) = (chat.clone(), store.clone());
         let turn = Arc::clone(&turn);
         Box::pin(async move {
             let text = format!("chef heard: {}", said.text);
+            if said.text.starts_with("may I") {
+                drop(tokio::spawn(async move {
+                    answer_after_a_request(&chat, &store, said.conversation, &text).await;
+                }));
+                return;
+            }
             if said.text.starts_with("take over") {
                 // Once the client watches, as in life: a session fails first.
                 drop(tokio::spawn(async move {
@@ -2383,6 +2424,17 @@ fn chat_prints_chefs_answer() {
     let (_, out, _) = e.cli(&["chat", "--json", "look closely"]);
     let m: serde_json::Value = serde_json::from_str(&out).unwrap();
     assert_eq!(m["text"], "it holds");
+    // Seen live: Chef waited for the user's yes and the command said nothing, as if it
+    // hung. It says once what waits and how to answer, beside the answer, not in it.
+    let (code, out, err) = e.cli(&["chat", "may I run it"]);
+    assert_eq!(
+        (code, out.as_str()),
+        (exit::OK, "chef heard: may I run it\n")
+    );
+    assert!(
+        err.matches("Bash: make demo").count() == 1 && err.contains("allow: openchef approve "),
+        "{err}"
+    );
     // #704: Chef moves the work to another project: the answer comes from there.
     let other = e.dir.path().join("other");
     std::fs::create_dir(&other).unwrap();

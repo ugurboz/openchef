@@ -263,18 +263,7 @@ impl<'w> Renderer<'w> {
             return Ok(());
         };
         if requested {
-            // Every line of a multi-line command stays visible: a person approves
-            // exactly what runs.
-            let what = sanitize(&what(a)).trim_end().replace('\n', "\n      ");
-            self.line(&format!("  ? #{} {} {what}", a.id, a.who()))?;
-            return if a.kind == ApprovalKind::Question {
-                self.line(&format!("    answer: openchef answer {} \"…\"", a.id))
-            } else {
-                self.line(&format!(
-                    "    allow: openchef approve {0}   deny: openchef deny {0}",
-                    a.id
-                ))
-            };
+            return self.line(&waits(a));
         }
         let mut line = format!("  · #{} {}", a.id, a.status);
         if let Some(by) = a.decided_by.filter(|b| *b != DecidedBy::User) {
@@ -344,6 +333,22 @@ impl<'w> Renderer<'w> {
         }
         Ok(())
     }
+}
+
+/// A request that waits for the user, and how to answer it.
+pub(crate) fn waits(a: &Approval) -> String {
+    // Every line of a multi-line command stays visible: a person approves exactly what
+    // runs.
+    let what = sanitize(&what(a)).trim_end().replace('\n', "\n      ");
+    let how = if a.kind == ApprovalKind::Question {
+        format!("answer: openchef answer {} \"…\"", a.id)
+    } else {
+        format!(
+            "allow: openchef approve {0}   deny: openchef deny {0}",
+            a.id
+        )
+    };
+    format!("  ? #{} {} {what}\n    {how}", a.id, a.who())
 }
 
 /// A request as one reads it: the tool and its argument, or the question.

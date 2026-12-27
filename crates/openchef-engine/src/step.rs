@@ -12,7 +12,7 @@ use openchef_store::{NewAttempt, StepChange};
 use time::OffsetDateTime;
 
 use crate::breakers::Progress;
-use crate::engine::{Error, Run};
+use crate::engine::{CHANGED_NOTHING, Error, Run};
 use crate::events::EventKind;
 use crate::prompts::{
     chef_prompt, confined_note, handoff_prompt, loop_prompt, recovery_prompt, rescue_prompt,
@@ -511,6 +511,7 @@ impl Run<'_> {
         let index = self.steps[i].index;
         let (mut kind, mut msg) = (kind, msg.to_owned());
         let (mut rate_limits, mut resumed) = (0_u32, false);
+        let mut ask_unchanged = !self.steps[i].files.is_empty();
         loop {
             let Some(l) = live.as_mut() else {
                 return Err(Error::Session("the attempt has no session".into()));
@@ -518,12 +519,16 @@ impl Run<'_> {
             match self.run_turn(l, a, agent, kind, &msg, None).await? {
                 TurnEnd::Completed(_) => {
                     let outcome = self.verify(i).await?;
-                    // The check can pass on the old code: a resumed turn that left the
-                    // files as they were is asked once if the step is done (#599).
-                    if kind == TurnKind::Recovery
+                    // The check can pass on the old code: a resumed turn (#599), or one
+                    // of a step the plan expects changes from, that left the files as
+                    // they were is asked once if the step is done. Not when a request of
+                    // it was deferred: the agent would only ask for the same again.
+                    if (kind == TurnKind::Recovery || ask_unchanged)
                         && outcome.as_ref().is_none_or(|o| o.passed)
-                        && self.worktree()?.changed().await?.is_empty()
+                        && self.worktree()?.changed_for_commit().await?.is_empty()
+                        && !self.deferred_since(a).await?
                     {
+                        ask_unchanged = false;
                         (kind, msg) = (
                             TurnKind::Nudge,
                             unchanged_prompt(&self.task, &self.steps[i], self.total()),
@@ -989,6 +994,17 @@ impl Run<'_> {
         Ok(Some(outcome))
     }
 
+    /// Whether a request of the task was deferred since attempt `a` began.
+    async fn deferred_since(&self, a: &Attempt) -> Result<bool, Error> {
+        let deferred = openchef_store::ApprovalFilter {
+            task: Some(self.task.id.clone()),
+            deferred: true,
+            ..openchef_store::ApprovalFilter::default()
+        };
+        let deferred = self.store().approvals(deferred).await?;
+        Ok(deferred.iter().any(|r| r.created_at >= a.started_at))
+    }
+
     /// Records a verified step: git commit, then step verified, then attempt
     /// succeeded. A replay after a crash finds the existing commit by its trailers.
     pub(crate) async fn commit(
@@ -1021,16 +1037,23 @@ impl Run<'_> {
             );
             return self.give_up(i, a, None, &why).await;
         }
-        let sha = self
-            .worktree()?
-            .commit_step(self.base_commit(), &step)
-            .await?;
+        let wt = self.worktree()?;
+        let unchanged =
+            !self.steps[i].files.is_empty() && wt.changed_for_commit().await?.is_empty();
+        let sha = wt.commit_step(self.base_commit(), &step).await?;
+        let end = |word: &str| {
+            if unchanged {
+                format!("{word}; {CHANGED_NOTHING}")
+            } else {
+                word.to_owned()
+            }
+        };
         if self.worker.is_some() {
             // The step stays running until the merge queue integrates it (D-041).
             self.store()
-                .end_attempt(a.id, AttemptStatus::Succeeded, "committed")
+                .end_attempt(a.id, AttemptStatus::Succeeded, &end("committed"))
                 .await?;
-            self.attempt_ended(index, a, agent, AttemptStatus::Succeeded, "committed");
+            self.attempt_ended(index, a, agent, AttemptStatus::Succeeded, &end("committed"));
             self.notice(
                 index,
                 Some(a.id),
@@ -1051,9 +1074,9 @@ impl Run<'_> {
         )
         .await?;
         self.store()
-            .end_attempt(a.id, AttemptStatus::Succeeded, "verified")
+            .end_attempt(a.id, AttemptStatus::Succeeded, &end("verified"))
             .await?;
-        self.attempt_ended(index, a, agent, AttemptStatus::Succeeded, "verified");
+        self.attempt_ended(index, a, agent, AttemptStatus::Succeeded, &end("verified"));
         let mut ev = self.event(EventKind::StepFinished);
         ev.step = Some(index);
         ev.status = Some(StepStatus::Verified.to_string());
