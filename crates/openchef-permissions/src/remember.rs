@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::rule::{git_subcommand, is_edit, is_read, program_name, within};
-use crate::shell::split;
+use crate::shell::{COMPOUND, split};
 use crate::{Error, Evaluator, Request, Rule, pathguard};
 
 /// "Never ask again": every tool a person can be asked about. Deny rules, the user's
@@ -59,7 +59,8 @@ pub fn rules_for(req: &Request, eval: &Evaluator) -> Vec<String> {
     out
 }
 
-/// One prefix rule per command of the line that does not already run freely.
+/// One prefix rule per command of the line that does not already run freely. A loop's own
+/// redirects have no name a rule could hold.
 fn bash_rules(command: &str) -> Vec<String> {
     let Ok(cmds) = split(command) else {
         return Vec::new();
@@ -67,7 +68,7 @@ fn bash_rules(command: &str) -> Vec<String> {
     cmds.iter()
         .filter(|s| !s.dynamic && crate::risk::read_only(s).is_none())
         .filter_map(|s| {
-            let (program, rest) = s.args.split_first()?;
+            let (program, rest) = s.args.split_first().filter(|(p, _)| *p != COMPOUND)?;
             let name = program_name(program);
             if !SUBCOMMANDS.contains(&name.as_str()) {
                 return Some(format!("Bash({program}:*)"));

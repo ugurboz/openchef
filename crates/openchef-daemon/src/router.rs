@@ -76,6 +76,8 @@ pub(crate) struct QuotaRouter {
 
 /// How long a step waits before routing again when every pool it may use is full.
 const FULL_RETRY: time::Duration = time::Duration::seconds(30);
+/// How hard Chef thinks unless `/model` pins it.
+const CHEF_EFFORT: openchef_core::Effort = openchef_core::Effort::High;
 
 impl std::fmt::Debug for QuotaRouter {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -491,10 +493,7 @@ impl QuotaRouter {
             return Err(no_agent("no agent can be Chef now".into(), &refused, true));
         };
         Ok(Agent {
-            effort: Some(
-                pin.and_then(|p| p.effort)
-                    .unwrap_or(openchef_core::Effort::High),
-            ),
+            effort: Some(pin.and_then(|p| p.effort).unwrap_or(CHEF_EFFORT)),
             ..a
         })
     }
@@ -548,10 +547,7 @@ impl QuotaRouter {
             ));
         };
         Ok(Agent {
-            effort: Some(
-                pin.and_then(|p| p.effort)
-                    .unwrap_or(openchef_core::Effort::High),
-            ),
+            effort: Some(pin.and_then(|p| p.effort).unwrap_or(CHEF_EFFORT)),
             ..a
         })
     }
@@ -586,7 +582,7 @@ impl QuotaRouter {
     /// first configured agent of it a normal step may use (a pinned model narrows it,
     /// and any tier runs it, D-097),
     /// for Chef the first frontier agent; the effort is the pin, the agent's own, or
-    /// §7.4's for that column's profile.
+    /// §7.4's for that column's profile, for Chef the pin or [`CHEF_EFFORT`].
     pub(crate) fn preview(
         &self,
         models: &openchef_config::Models,
@@ -642,7 +638,11 @@ impl QuotaRouter {
                     plan,
                     health: Health::Green,
                     surplus: false,
-                    pin: pin.and_then(|p| p.effort).or(a.effort),
+                    pin: pin.and_then(|p| p.effort).or(if *target == Target::Chef {
+                        Some(CHEF_EFFORT)
+                    } else {
+                        a.effort
+                    }),
                 });
                 out.push(openchef_api::PreviewWire {
                     column: column.to_string(),
@@ -2575,6 +2575,20 @@ mod tests {
             &[Target::Runtime(Runtime::Acp)],
         );
         assert!(p.iter().all(|c| c.effort != "none eligible"), "{p:?}");
+    }
+
+    /// Chef starts at one effort in every column, and the matrix shows that one (#704).
+    #[test]
+    fn preview_shows_the_effort_chef_starts_with() {
+        let cfg = config(Strategy::Ordered);
+        let r = QuotaRouter::new(&cfg, Arc::new(FakeQuota::default()) as Arc<dyn QuotaSource>);
+        let started = r.chef().unwrap().effort.unwrap().to_string();
+        let shown = r.preview(
+            &openchef_config::Models::default(),
+            &[openchef_config::Target::Chef],
+        );
+        assert_eq!(shown.len(), 3);
+        assert!(shown.iter().all(|x| x.effort == started), "{shown:?}");
     }
 
     #[test]

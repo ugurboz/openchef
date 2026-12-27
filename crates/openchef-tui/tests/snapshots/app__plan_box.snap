@@ -3,11 +3,11 @@ source: crates/openchef-tui/tests/app.rs
 expression: "screen(&app, 100, 24)"
 ---
  ◉ OpenChef                            Chat    Agents    Work                            + New chat
- task aaa┌ plan · aaaaaaaaa1 — ↑↓ enter · esc later ──┐         │
-⏸ awaitin│ Rate limiting                              │ance     │                 ○
-/plan to │                                            │2  debat…│         ╭───────┴───────╮
-add rate │ 1. middleware  [high]                      │         │         ●               ○
-waiting f│    files   src/limit.rs                    │         │     ╭───┴───╮       ╭───┴───╮
+         ┌ plan · aaaaaaaaa1 — ↑↓ enter · esc later ──┐         │
+         │ Rate limiting                              │         │                 ○
+         │                                            │         │         ╭───────┴───────╮
+         │ 1. middleware  [high]                      │         │         ●               ○
+         │    files   src/limit.rs                    │         │     ╭───┴───╮       ╭───┴───╮
          │    verify  cargo test                      │         │     ●       ●       ○       ○
          │    why     the core of it                  │         │   ╭─┴─╮   ╭─┴─╮   ╭─┴─╮   ╭─┴─╮
          │                                            │         │   ●   ●   ●   ●   ●   ◉   ○   ○

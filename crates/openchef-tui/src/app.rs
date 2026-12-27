@@ -628,6 +628,8 @@ pub struct App {
     pub away: Option<openchef_api::AwayWire>,
     /// The "turn it off?" box was shown since away last turned on.
     pub away_asked: bool,
+    /// When the user was last here since away turned on in this TUI.
+    pub away_here: Option<time::OffsetDateTime>,
     /// The agents' board (the grid, tabs or list) replaces the conversation: `enter`
     /// on the strip under it (R7.O4).
     pub board: bool,
@@ -760,6 +762,7 @@ impl Default for App {
             sandbox: false,
             away: None,
             away_asked: false,
+            away_here: None,
             board: false,
             chat: crate::chat::Chat::default(),
             now: None,
