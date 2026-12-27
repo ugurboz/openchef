@@ -143,6 +143,9 @@ pub(super) struct Actor {
     /// The home agent Chef left for a successor or a ladder step; the conversations
     /// hear when it is back (D-063).
     pub(super) left: Option<String>,
+    /// Who took over after more than one failed turn in a row: told when it answers, as
+    /// with no network every agent fails in turn.
+    pub(super) heir: Option<String>,
     /// The conversations the user spoke in lately, newest last: where Chef's own lines
     /// (who took over, when it continues) go.
     pub(super) talked: Vec<i64>,
@@ -765,8 +768,10 @@ impl Actor {
                 }
                 self.switch(agent);
                 self.status.successor = None;
-                for c in &self.talked {
-                    self.kitchen.announce_takeover(*c, line.clone());
+                if self.failures > 1 {
+                    self.heir = Some(line);
+                } else {
+                    self.tell_takeover(&line);
                 }
                 true
             }
@@ -831,7 +836,13 @@ impl Actor {
         }
     }
 
-    /// Remembers that the user spoke in `conversation`.
+    /// Who is Chef now, in every conversation spoken in lately.
+    fn tell_takeover(&self, line: &str) {
+        for c in &self.talked {
+            self.kitchen.announce_takeover(*c, line.to_owned());
+        }
+    }
+
     /// The newest user message names the conversation Chef handles now; a session
     /// of another conversation gives way to a new one in its project (D-089, D-113).
     fn follow(&mut self, said: &[crate::chat::Said]) {
@@ -878,6 +889,7 @@ impl Actor {
         self.acting.as_ref().map(|a| a.conversation)
     }
 
+    /// Remembers that the user spoke in `conversation`.
     pub(super) fn heard_in(&mut self, conversation: i64) {
         self.talked.retain(|c| *c != conversation);
         self.talked.push(conversation);
@@ -911,6 +923,7 @@ impl Actor {
         }
         let why = format!("{} has {:.0} % left", agent.pool, free * 100.0);
         let from = self.agent.clone();
+        self.heir = None;
         if agent == home {
             let back = self.left.take().is_some_and(|n| n == agent.name);
             // Not the one Chef left: the router has another home for it now.
@@ -927,9 +940,7 @@ impl Actor {
                         format!("{} is Chef now: {why}.", agent.name),
                     )
                 };
-                for c in &self.talked {
-                    self.kitchen.announce_takeover(*c, line.clone());
-                }
+                self.tell_takeover(&line);
                 if let Some(from) = &from {
                     self.kitchen.moved(kind, from, &agent, &why);
                 }
@@ -1134,6 +1145,9 @@ impl Actor {
         }
         match done.note {
             Ok(note) => {
+                if let Some(line) = self.heir.take() {
+                    self.tell_takeover(&line);
+                }
                 if reached.stopped {
                     self.stopped(telling);
                 } else {

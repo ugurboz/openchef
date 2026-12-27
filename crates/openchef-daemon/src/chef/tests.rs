@@ -944,6 +944,45 @@ async fn an_empty_pool_hands_chef_to_its_successor() {
     r.chef.stop().await;
 }
 
+/// With no network every agent fails in turn, and Chef goes from one to the next (seen
+/// live: eleven "took over" lines in an hour). After the first move the conversation
+/// hears only of the agent that answers.
+#[tokio::test(flavor = "multi_thread")]
+async fn moves_that_lead_to_no_answer_are_not_told() {
+    let r = rig(Settings {
+        recheck: Duration::from_secs(60),
+        ..settings(60, 60)
+    });
+    *r.heir.lock().unwrap() = Ok(chef_agent("gem", "gemini"));
+    let takeovers = |told: &[(i64, String)]| -> Vec<String> {
+        told.iter()
+            .filter_map(|(_, t)| t.split_once(" took over").map(|(n, _)| n.to_owned()))
+            .collect()
+    };
+    let (told, before) = (Arc::clone(&r.told), Arc::new(Mutex::new(Vec::new())));
+    let seen = Arc::clone(&before);
+    r.fake.push([
+        failing(),
+        failing(),
+        Turn::editing("hello", move |_| {
+            *seen.lock().unwrap() = takeovers(&told.lock().unwrap());
+            Ok(())
+        }),
+    ]);
+    r.chef.said(said(41, 7, "/p", "hello?")).await;
+    r.until("the first move", |s| {
+        s.agent.as_ref().is_some_and(|a| a.name == "gem")
+    })
+    .await;
+    *r.heir.lock().unwrap() = Ok(chef_agent("gpt", "chatgpt"));
+    r.until("an answer", |s| s.note.as_deref() == Some("hello"))
+        .await;
+    assert_eq!(*before.lock().unwrap(), ["gem (opus)"], "the second move");
+    let told = r.told.lock().unwrap().clone();
+    assert_eq!(takeovers(&told), ["gem (opus)", "gpt (opus)"], "{told:?}");
+    r.chef.stop().await;
+}
+
 /// The successor that takes over for a message in another project works there, not in
 /// the project Chef leaves, and is not told the other conversation's summary.
 #[tokio::test(flavor = "multi_thread")]
