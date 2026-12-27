@@ -1371,7 +1371,9 @@ fn modal_text(
         ),
         Modal::Memory { data, row } => (
             "/memory — what Chef learned".to_owned(),
-            crate::memory::lines(data.as_deref(), *row, inner_width(area)),
+            crate::memory::lines(data.as_deref(), *row, inner_width(area), &|at| {
+                crate::chat::when(at, app.now, app.local_offset)
+            }),
         ),
         Modal::Plan {
             id,

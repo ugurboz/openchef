@@ -58,9 +58,15 @@ impl App {
     }
 }
 
-/// The screen; `row` is selected, `room` the columns inside the box.
+/// The screen; `row` is selected, `room` the columns inside the box, `when` tells a time as
+/// the user reads it.
 #[must_use]
-pub fn lines(data: Option<&MemoryWire>, row: usize, room: usize) -> Vec<Line<'static>> {
+pub fn lines(
+    data: Option<&MemoryWire>,
+    row: usize,
+    room: usize,
+    when: &dyn Fn(&str) -> String,
+) -> Vec<Line<'static>> {
     let Some(m) = data else {
         return vec![Line::styled(" reading Chef's memory…", dim())];
     };
@@ -98,7 +104,11 @@ pub fn lines(data: Option<&MemoryWire>, row: usize, room: usize) -> Vec<Line<'st
         out.extend(note("None yet. A finished task leaves one.", room));
     }
     for (i, l) in m.lessons.iter().enumerate() {
-        out.extend(lesson(l, i + 1 == row, room));
+        if i + 1 == row {
+            out.extend(whole(l, room, &when(&l.created_at)));
+        } else {
+            out.push(short(l, room));
+        }
     }
     out.push(Line::raw(""));
     out.extend(note(
@@ -177,18 +187,18 @@ fn answer(a: &AnswerWire, room: usize) -> Line<'static> {
     ])
 }
 
-/// One line; the selected lesson whole.
-fn lesson(l: &LessonWire, selected: bool, room: usize) -> Vec<Line<'static>> {
+fn short(l: &LessonWire, room: usize) -> Line<'static> {
     let project = crate::view::short_dir(&l.project);
-    if !selected {
-        let text = l.text.replace('\n', " ");
-        let line = format!("{project}  {text}");
-        let line = crate::transcript::first_line(&line, room.saturating_sub(4).max(1));
-        return vec![Line::raw(format!("   {line}"))];
-    }
-    let day = l.created_at.get(..10).unwrap_or_default();
+    let line = format!("{project}  {}", l.text.replace('\n', " "));
+    let line = crate::transcript::first_line(&line, room.saturating_sub(4).max(1));
+    Line::raw(format!("   {line}"))
+}
+
+/// The selected lesson.
+fn whole(l: &LessonWire, room: usize, when: &str) -> Vec<Line<'static>> {
+    let project = crate::view::short_dir(&l.project);
     let mut out = vec![Line::styled(
-        format!(" › {project}  {day}"),
+        format!(" › {project}  {when}"),
         bold().fg(ACCENT),
     )];
     for paragraph in l.text.lines() {

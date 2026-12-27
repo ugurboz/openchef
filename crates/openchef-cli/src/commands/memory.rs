@@ -4,11 +4,14 @@ use std::io::Write;
 
 use openchef_api::{Client, LessonWire, MemoryWire, friendly};
 use openchef_config::Paths;
+use time::OffsetDateTime;
+use time::format_description::well_known::Rfc3339;
 
 use crate::cli::{MemoryArgs, MemoryCommand};
 use crate::commands::daemon::{CLIENT_NAME, client_runtime, report};
 use crate::exit;
 use crate::output::table;
+use crate::render::since;
 
 pub(crate) fn run(out: &mut dyn Write, paths: &Paths, args: &MemoryArgs) -> anyhow::Result<i32> {
     client_runtime()?.block_on(async {
@@ -26,7 +29,7 @@ async fn answer(out: &mut dyn Write, c: &Client, args: &MemoryArgs) -> anyhow::R
     match &args.command {
         None | Some(MemoryCommand::List) => {
             let m = c.memory_list().await.map_err(failed)?;
-            report(out, args.json, &m, &shown(&m))
+            report(out, args.json, &m, &shown(&m, OffsetDateTime::now_utc()))
         }
         Some(MemoryCommand::On) => {
             let r = set(true).await?;
@@ -56,13 +59,13 @@ async fn answer(out: &mut dyn Write, c: &Client, args: &MemoryArgs) -> anyhow::R
     }
 }
 
-fn shown(m: &MemoryWire) -> String {
+fn shown(m: &MemoryWire, now: OffsetDateTime) -> String {
     let state = if m.enabled { "on" } else { "off" };
     let mut parts = vec![format!("Chef's memory is {state}.")];
     if m.lessons.is_empty() {
         parts.push("Lessons\n  None yet. A finished task leaves one.".to_owned());
     } else {
-        let lessons: Vec<String> = m.lessons.iter().map(lesson).collect();
+        let lessons: Vec<String> = m.lessons.iter().map(|l| lesson(l, now)).collect();
         parts.push(format!("Lessons\n{}", lessons.join("\n")));
     }
     if !m.agents.is_empty() {
@@ -95,10 +98,11 @@ fn cells<const N: usize>(row: [&str; N]) -> Vec<String> {
     row.map(str::to_owned).to_vec()
 }
 
-fn lesson(l: &LessonWire) -> String {
-    let day = l.created_at.get(..10).unwrap_or_default();
+fn lesson(l: &LessonWire, now: OffsetDateTime) -> String {
+    let when = OffsetDateTime::parse(&l.created_at, &Rfc3339)
+        .map_or_else(|_| "-".to_owned(), |at| since(at, now));
     let text = l.text.replace('\n', "\n      ");
-    format!("  {:<3} {}  {day}\n      {text}", l.id, l.project)
+    format!("  {:<3} {}  {when}\n      {text}", l.id, l.project)
 }
 
 #[cfg(test)]
@@ -132,9 +136,9 @@ mod tests {
             }],
         };
         assert_eq!(
-            shown(&m),
+            shown(&m, time::macros::datetime!(2026-12-27 13:30 UTC)),
             "Chef's memory is on.\n\n\
-             Lessons\n  7   /repo  2026-12-27\n      Add the parser: done.\n      \
+             Lessons\n  7   /repo  3h ago\n      Add the parser: done.\n      \
              Checks that passed: `make check`.\n\n\
              How the agents did (last 90 days)\n\
              AGENT  WORK     PASSED   SERIOUS FINDINGS\n\
@@ -148,7 +152,7 @@ mod tests {
     #[test]
     fn an_empty_memory_says_where_lessons_come_from() {
         assert_eq!(
-            shown(&MemoryWire::default()),
+            shown(&MemoryWire::default(), OffsetDateTime::UNIX_EPOCH),
             "Chef's memory is off.\n\nLessons\n  None yet. A finished task leaves one."
         );
     }

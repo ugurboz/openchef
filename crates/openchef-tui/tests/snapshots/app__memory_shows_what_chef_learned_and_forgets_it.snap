@@ -18,7 +18,7 @@ expression: "screen(&app, 100, 30)"
             │    Bash(npm test:*)  allowed 4× · refused 1×                            │
             │                                                                         │
             │    Lessons                                                              │
-            │  › /work/app  2026-12-27                                                │
+            │  › /work/app  2026-12-27 10:00                                          │
             │    Add the parser: done.                                                │
             │    Checks that passed: `make check`.                                    │
             │    /work/site  The tests need node 22.                                  │
