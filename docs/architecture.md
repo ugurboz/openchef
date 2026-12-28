@@ -1247,6 +1247,8 @@ away, nothing may block on a human:
   of waiting; critical ones go to Chef first (D-094). Deny rules and built-in invariants
   (§9.2) apply unchanged. A request or question already on screen when the switch turns on
   is withdrawn and decided this way, and the TUI opens no box while it is on (D-136).
+- **Chef** hears with every digest that the user is away: it starts at once instead of
+  planning with them first, asks nothing, and says what it assumed.
 - **Chef's own requests** run and are recorded on their conversation, except what stays
   the user's: their ask rules and `critical` classes, system and private paths, another
   user's rights, files that run commands by themselves, and connectors not allowed for good

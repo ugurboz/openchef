@@ -139,6 +139,7 @@ impl Kitchen for DaemonKitchen {
         let service = self.service.get().cloned();
         let quota = self.quota.clone();
         let router = Arc::clone(&self.router);
+        let away = self.tools.user_away();
         Box::pin(async move {
             let now = time::OffsetDateTime::now_utc();
             let mut tasks = Vec::new();
@@ -180,12 +181,12 @@ impl Kitchen for DaemonKitchen {
                         tasks.push(view);
                     }
                 }
-                let away = openchef_store::ApprovalFilter {
+                let put_off = openchef_store::ApprovalFilter {
                     deferred: true,
                     limit: Some(20),
                     ..openchef_store::ApprovalFilter::default()
                 };
-                let deferred = s.approvals(away).await.unwrap_or_default();
+                let deferred = s.approvals(put_off).await.unwrap_or_default();
                 for v in &mut tasks {
                     add_deferred(v, &deferred);
                 }
@@ -236,7 +237,7 @@ impl Kitchen for DaemonKitchen {
                         .collect()
                 },
             );
-            digest(&why, &tasks, &pools, &pending)
+            digest(&why, away, &tasks, &pools, &pending)
         })
     }
 
