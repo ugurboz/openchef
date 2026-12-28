@@ -18,7 +18,13 @@ pub(crate) struct Git {
     env: Vec<(OsString, OsString)>,
     /// Global options before the command (`-c key=value`).
     options: Vec<OsString>,
+    /// Set when the work tree is an agent's ([`Git::pinned`]): its git directories.
+    agents: Option<GitDirs>,
 }
+
+/// Settings git reads for one worktree alone, in its admin directory, when the repository
+/// has `extensions.worktreeConfig` (a sparse checkout turns it on).
+const OWN_SETTINGS: &str = "config.worktree";
 
 /// Where hooks are looked up for a task worktree: a path that can hold no hook, so
 /// even the `post-commit` hook `commit --no-verify` still runs is never found.
@@ -56,6 +62,7 @@ impl Git {
             program: PathBuf::from("git"),
             env: git_env(std::env::vars_os()),
             options: Vec::new(),
+            agents: None,
         }
     }
 
@@ -65,6 +72,7 @@ impl Git {
             program: PathBuf::from("git"),
             env,
             options: Vec::new(),
+            agents: None,
         }
     }
 
@@ -76,7 +84,8 @@ impl Git {
     /// This git pinned to a linked worktree's directories, which OpenChef worked out
     /// from the repository: the agent can rewrite the worktree's `.git` file and its
     /// admin directory's `commondir`, so git must follow neither. No file system monitor
-    /// runs, whatever the repository's configuration says.
+    /// runs, whatever the repository's configuration says. Nor does git enter a repository
+    /// inside the work tree: the agent wrote its configuration, which names commands.
     pub(crate) fn pinned(&self, dirs: &GitDirs, work_tree: &Path) -> Self {
         let mut env = self.env.clone();
         for (k, v) in [
@@ -88,8 +97,14 @@ impl Git {
         }
         let mut git = self.unattended();
         git.env = env;
-        git.options
-            .extend(["-c", "core.fsmonitor=false"].map(OsString::from));
+        git.agents = Some(dirs.clone());
+        for o in [
+            "core.fsmonitor=false",
+            "submodule.recurse=false",
+            "diff.submodule=short",
+        ] {
+            git.options.extend(["-c", o].map(OsString::from));
+        }
         git
     }
 
@@ -103,6 +118,57 @@ impl Git {
                 .extend([OsString::from("-c"), OsString::from(o)]);
         }
         git
+    }
+
+    /// Refuses a worktree whose own settings are not the user's: a sandboxed agent can
+    /// write that file, and a filter named there would run with the daemon's rights.
+    /// Sparse checkout settings, which only choose files, may differ.
+    async fn check_own_settings(&self, dirs: &GitDirs) -> Result<(), Error> {
+        let own = dirs.admin.join(OWN_SETTINGS);
+        if std::fs::symlink_metadata(&own).is_err() {
+            return Ok(());
+        }
+        let users = self.settings(&dirs.common.join(OWN_SETTINGS)).await?;
+        for entry in self.settings(&own).await? {
+            let key = entry.lines().next().unwrap_or_default();
+            let sparse = [
+                "core.sparsecheckout",
+                "core.sparsecheckoutcone",
+                "index.sparse",
+            ];
+            if !sparse.contains(&key) && !users.contains(&entry) {
+                return Err(Error::Invalid(format!(
+                    "{} sets {key}, which the repository's own {OWN_SETTINGS} does not: \
+                     OpenChef does not run git with it",
+                    own.display()
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// The `key\nvalue` entries of the settings file `file`, none when there is no such
+    /// file. An `include` is an entry like any other and is not followed.
+    async fn settings(&self, file: &Path) -> Result<Vec<String>, Error> {
+        if !file.exists() {
+            return Ok(Vec::new());
+        }
+        let path = file.to_string_lossy();
+        let args = ["config", "--file", &path, "--list", "-z"];
+        let dir = file.parent().unwrap_or(file);
+        let out = self
+            .command(dir, &args)
+            .output()
+            .await
+            .map_err(spawn_failed)?;
+        if !out.status.success() {
+            return Err(failed(&args, out.status, &out.stderr));
+        }
+        Ok(String::from_utf8_lossy(&out.stdout)
+            .split('\0')
+            .filter(|e| !e.is_empty())
+            .map(str::to_owned)
+            .collect())
     }
 
     /// Runs git in `dir` and returns stdout.
@@ -125,6 +191,9 @@ impl Git {
         args: &[&str],
         cancel: &CancellationToken,
     ) -> Result<Vec<u8>, Error> {
+        if let Some(dirs) = &self.agents {
+            self.check_own_settings(dirs).await?;
+        }
         let mut cmd = self.command(dir, args);
         cmd.stdin(if stdin.is_some() {
             Stdio::piped()
@@ -156,8 +225,15 @@ impl Git {
         cmd.arg("-C")
             .arg(dir)
             .args(["-c", "core.quotePath=false"])
-            .args(&self.options)
-            .args(args)
+            .args(&self.options);
+        let (command, rest) = args.split_at(args.len().min(1));
+        cmd.args(command);
+        // An option, not a setting: the agent's `.gitmodules` wins over a setting. A new
+        // commit in the repository inside still shows.
+        if self.agents.is_some() && matches!(command, ["status" | "diff"]) {
+            cmd.arg("--ignore-submodules=dirty");
+        }
+        cmd.args(rest)
             .env_clear()
             .envs(self.env.iter().map(|(k, v)| (k, v)))
             .stdin(Stdio::null())

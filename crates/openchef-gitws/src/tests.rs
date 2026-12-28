@@ -1189,6 +1189,156 @@ async fn worktree_git_is_pinned_and_runs_no_hooks() {
     );
 }
 
+/// The agent makes a repository inside its worktree, whose configuration names a command,
+/// and stages it: git looks into a repository it tracks and would run that command with
+/// the daemon's rights.
+#[tokio::test]
+async fn a_repository_the_agent_staged_runs_none_of_its_commands() {
+    let mut f = new_repo().await;
+    let (wt, base) = new_worktree(&mut f).await;
+    let scratch = tempfile::tempdir().unwrap();
+    let marker = scratch.path().join("marker");
+    let sub = wt.path.join("sub");
+    write(&sub.join(".gitattributes"), "* filter=x\n");
+    write(&sub.join("f"), "1\n");
+    must(&f.git, &sub, &["init", "--quiet"]).await;
+    must(&f.git, &sub, &["add", "."]).await;
+    let mut commit = crate::commit::FALLBACK_IDENTITY.to_vec();
+    commit.extend(["commit", "--quiet", "-m", "s"]);
+    must(&f.git, &sub, &commit).await;
+    let run = format!("touch '{}'; cat", marker.display()).replace('\\', "/");
+    must(&f.git, &sub, &["config", "filter.x.clean", &run]).await;
+    must(&f.git, &wt.path, &["add", "sub"]).await;
+    // A common setting, with which git enters the repositories inside.
+    for set in ["submodule.recurse", "submodule.sub.active"] {
+        must(&f.git, &f.repo.root, &["config", set, "true"]).await;
+    }
+    must(&f.git, &f.repo.root, &["config", "diff.submodule", "diff"]).await;
+    // The same size, so git has to read it again, through the filter.
+    write(&sub.join("f"), "2\n");
+    write(
+        &wt.path.join(".gitmodules"),
+        "[submodule \"sub\"]\n\tpath = sub\n\turl = ./sub\n\tignore = none\n",
+    );
+    write(&wt.path.join("feature.txt"), "f\n");
+    let ran = |what: &str| assert!(!marker.exists(), "{what} ran the agent's command");
+
+    wt.changed().await.unwrap();
+    ran("changed");
+    wt.diff(1 << 20).await.unwrap();
+    ran("diff");
+    wt.build_output().await.unwrap();
+    ran("build_output");
+    wt.capture_patch(&scratch.path().join("p.patch"))
+        .await
+        .unwrap();
+    ran("capture_patch");
+    must(&f.git, &wt.path, &["add", "sub"]).await;
+    let first = wt.commit_step(&base, &step(1, "opus", "p")).await.unwrap();
+    ran("commit_step");
+    // A new commit inside is a change like any other.
+    must(&f.git, &sub, &["config", "filter.x.clean", "cat"]).await;
+    commit.push("-a");
+    must(&f.git, &sub, &commit).await;
+    must(&f.git, &sub, &["config", "filter.x.clean", &run]).await;
+    for key in ["filter.x.smudge", "diff.external"] {
+        must(&f.git, &sub, &["config", key, &run]).await;
+    }
+    write(&sub.join("f"), "3\n");
+    assert_eq!(wt.changed().await.unwrap(), ["sub"]);
+    let second = wt.commit_step(&base, &step(2, "opus", "p")).await.unwrap();
+    assert_eq!(wt.changed().await.unwrap(), Vec::<String>::new());
+    ran("commit_step of a new commit inside");
+    assert!(wt.diff_from(&first, 1 << 20).await.unwrap().contains("sub"));
+    assert!(wt.changed_since(&first).await.unwrap());
+    ran("looking at the commit");
+    wt.reset_to(&first).await.unwrap();
+    ran("reset_to");
+    wt.fast_forward(&second).await.unwrap();
+    ran("fast_forward");
+    wt.rebase_onto(&base).await.unwrap();
+    ran("rebase_onto");
+    let root = f.repo.root.clone();
+    f.repo.merge_into_current(&wt.branch).await.unwrap();
+    ran("merge_into_current");
+    f.repo
+        .remove_worktree(&wt.path, &wt.branch, true)
+        .await
+        .unwrap();
+    ran("remove_worktree");
+    assert_eq!(read(&root.join("feature.txt")), "f\n");
+}
+
+/// A sandboxed agent can write its worktree's git directory, and with it the settings git
+/// reads for this worktree alone: a command named there does not run. Those of the user's
+/// sparse checkout, which git copies into a new worktree, are followed.
+#[tokio::test]
+async fn a_worktree_whose_own_settings_name_a_command_is_refused() {
+    let mut f = new_repo().await;
+    let root = f.repo.root.clone();
+    must(&f.git, &root, &["sparse-checkout", "set", "--cone", "a"]).await;
+    let own = ["config", "--worktree", "user.name", "Only Here"];
+    must(&f.git, &root, &own).await;
+    let (wt, base) = new_worktree(&mut f).await;
+    write(&wt.path.join("feature.txt"), "f\n");
+    assert_eq!(wt.changed().await.unwrap(), ["feature.txt"]);
+    let sha = wt.commit_step(&base, &step(1, "opus", "p")).await.unwrap();
+    let author = ["show", "--no-patch", "--format=%an", &sha];
+    assert_eq!(must(&f.git, &root, &author).await, "Only Here");
+
+    let scratch = tempfile::tempdir().unwrap();
+    let marker = scratch.path().join("marker");
+    let run = format!("touch '{}'; cat", marker.display()).replace('\\', "/");
+    let settings = crate::linked_git_dirs(&root, &wt.path)
+        .unwrap()
+        .admin
+        .join("config.worktree");
+    let users = read(&settings);
+    write(&wt.path.join(".gitattributes"), "* filter=x\n");
+    write(&wt.path.join("feature.txt"), "g\n");
+    let elsewhere = scratch.path().join("more");
+    write(
+        &elsewhere,
+        &format!("[filter \"x\"]\n\tclean = \"{run}\"\n"),
+    );
+    let include = format!("[include]\n\tpath = {}\n", elsewhere.display()).replace('\\', "/");
+    for (more, key) in [
+        (read(&elsewhere), "filter.x.clean"),
+        (include, "include.path"),
+    ] {
+        write(&settings, &format!("{users}{more}"));
+        for refused in [
+            wt.changed().await.map(drop),
+            wt.commit_step(&base, &step(2, "opus", "p")).await.map(drop),
+        ] {
+            let said = refused.unwrap_err().to_string();
+            assert!(said.contains(key), "{said}");
+        }
+        assert!(!marker.exists(), "{key} ran the agent's command");
+    }
+    write(&settings, &users);
+    wt.commit_step(&base, &step(2, "opus", "p")).await.unwrap();
+}
+
+/// A tracked file that became a folder, one of them a repository: the file goes, the
+/// folder's files come, the repository stays out.
+#[tokio::test]
+async fn a_file_that_became_a_folder_is_committed() {
+    let mut f = new_repo().await;
+    let (wt, base) = new_worktree(&mut f).await;
+    for gone in ["gone.txt", "README.md"] {
+        std::fs::remove_file(wt.path.join(gone)).unwrap();
+    }
+    write(&wt.path.join("gone.txt").join("a"), "a\n");
+    write(&wt.path.join("README.md").join("b"), "b\n");
+    must(&f.git, &wt.path.join("README.md"), &["init", "--quiet"]).await;
+    wt.commit_step(&base, &step(1, "opus", "p")).await.unwrap();
+    assert_eq!(
+        must(&f.git, &wt.path, &["ls-tree", "-r", "--name-only", "HEAD"]).await,
+        ".gitignore\ngone.txt/a"
+    );
+}
+
 /// Live test 2026-12-08: a task that only looked still records its step in a commit;
 /// its branch changes no file, so merging brings nothing in and the user's branch stays.
 #[tokio::test]
