@@ -969,7 +969,7 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   queue from branches. `pipeline` gains `--mode` and `--importance` (#52).
 
 ## D-042 — Integration audit: whole-task review, blockers fixed by one appended step
-*2026-11-30 · R5.6*
+*2026-11-30 · R5.6 · amended by D-151*
 
 - **Context:** §7.5 phase 5: after the last step of a `high`/`critical` task, the task's
   verification runs on the integration branch and a reviewer from a provider that wrote
@@ -3595,3 +3595,24 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
 - **Consequences:** plans of older versions have no `builds_on` and behave as before. Chef's
   `add_step` and `remove_step` renumber it. The plan box shows what a step waits for in team
   mode only.
+
+## D-151 — With no other provider free, a new session of the same one audits
+*2026-12-28 · maintainer · amends D-042*
+
+- **Context:** in two live jobs only one worker CLI had quota. Every review and the final
+  audit were skipped, so Chef read the whole change itself. That was 57 to 69 % of all it
+  spent, and it is the one session that pays its whole context again on each step.
+- **Options:** (a) as before; (b) a new session of the provider that wrote the work audits;
+  (c) it also reviews each step.
+- **Challenge:** D-038 turned the same provider down because it shares the author's blind
+  spots. Tried on the unfixed code of both jobs, with the known defects as the measure: a new
+  Gemini session, told to go through the rules one by one, found 4 of 4 in the first, where
+  Chef had found 3, and 2 of 5 in the second, with two real ones nobody had listed. It
+  missed defects that only show when the program runs under load. (c) costs one session per
+  step for what one reading of the whole finds.
+- **Decision:** (b), only when no other provider can audit, and after those that failed. The
+  log says that a new session of the same agent reads the work. An auditor of steps nobody
+  reviewed gets the rule-by-rule instructions, whoever it is. Chef does not read the whole
+  change again after an audit.
+- **Consequences:** a job on one CLI takes some 5 minutes longer, and the fixes of what the
+  audit finds come on top. The skipped step reviews are still reported.

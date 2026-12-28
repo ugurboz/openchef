@@ -613,8 +613,10 @@ above the table.
    (D-112); nits go to the report. The task is `reviewing` meanwhile. The verification is every
    distinct step command; a failure is a blocker. The fix round is one step appended to
    the plan (a plan has at most 7 steps, the audit may add an 8th); it is not reviewed
-   again, and the task is audited once (D-042). When no such provider is free, or quota
-   lowered the depth, the audit is skipped and Chef reads the whole diff before it merges.
+   again, and the task is audited once (D-042). When no such provider is free, a new session
+   of one that did write steps audits; an auditor of steps that nobody reviewed goes through
+   the request's rules one by one (D-151). When nobody can, or quota lowered the depth, the
+   audit is skipped and Chef reads the whole diff before it merges.
 
 **Circuit breakers** (always on):
 

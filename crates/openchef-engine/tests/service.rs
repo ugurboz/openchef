@@ -2888,7 +2888,7 @@ async fn a_stuck_fix_turn_ends_before_the_work_is_judged() {
 }
 
 /// With no agent of another provider the review is skipped, said so, and the step is
-/// committed: the implementer's provider never reviews its own work.
+/// committed: the implementer's provider never reviews its own step (the audit: D-151).
 #[tokio::test(flavor = "multi_thread")]
 async fn review_needs_another_provider() {
     let e = env().await;
@@ -2904,7 +2904,7 @@ async fn review_needs_another_provider() {
             cooldown: None,
         });
     });
-    let id = approved_pipeline(&e, &s, "high").await;
+    let id = approved_pipeline(&e, &s, "normal").await;
     e.claude.push([Turn::editing("done", write_file)]);
     let _a = s.approve(&id).await.unwrap();
     e.wait_status(&id, TaskStatus::Done).await;
@@ -2926,12 +2926,8 @@ async fn review_needs_another_provider() {
     );
     // The user is told: a done task nobody reviewed must not look reviewed.
     let r = s.report(&id).await.unwrap();
-    assert_eq!(
-        r.skipped_reviews.first().map(|r| r.step),
-        Some(0),
-        "the audit: {r:?}"
-    );
-    assert!(r.skipped_reviews.iter().any(|r| r.step == 1), "{r:?}");
+    let steps: Vec<u32> = r.skipped_reviews.iter().map(|r| r.step).collect();
+    assert_eq!(steps, [1], "{r:?}");
     assert!(r.lines().iter().any(|l| l == "Not reviewed"), "{r:?}");
     stop(&s).await;
 }
@@ -4536,34 +4532,41 @@ async fn failing_integrated_verification_is_a_blocker() {
     stop(&s).await;
 }
 
-/// Without a provider that implemented no step, the audit's review is skipped and
-/// recorded; the verification still counts and the task is done.
+/// D-151: with one provider, a new session of it audits the work, told that nobody
+/// reviewed the step. When that fails too, the audit is skipped and says so.
 #[tokio::test(flavor = "multi_thread")]
-async fn audit_without_an_uninvolved_provider_is_skipped() {
+async fn a_lone_provider_audits_its_work_in_a_new_session() {
     let e = env().await;
     let s = e.service_deps(|d| d.engine.router = opus_only());
     let plan = plan_doc("high", "only");
-    e.claude.push([Turn::completed(plan)]);
-    let mut req = e.run("alone");
-    req.importance = Some(openchef_core::Importance::High);
-    let t = s.pipeline(req, false).await.unwrap();
-    e.wait_status(&t.id, TaskStatus::AwaitingApproval).await;
-    e.claude.push([Turn::editing("done", write_file)]);
-    let _approved = s.approve(&t.id).await.unwrap();
-    e.wait_status(&t.id, TaskStatus::Done).await;
-    let events = audit_events(&s, &t.id).await;
-    assert!(
-        events.len() == 1
-            && events[0].0 == "skipped"
-            && events[0]
-                .1
-                .contains("no provider that implemented none of the steps"),
-        "{events:?}"
-    );
-    assert_eq!(
-        e.store.audit(&t.id).await.unwrap(),
-        Some(openchef_core::Audit::Clean)
-    );
+    let answers = [
+        ("clean", Turn::completed(review_answer(&[]))),
+        ("skipped", Turn::failing(FailureKind::Crashed, "it broke")),
+    ];
+    for (outcome, audit) in answers {
+        e.claude.push([Turn::completed(plan.clone())]);
+        let mut req = e.run("alone");
+        req.importance = Some(openchef_core::Importance::High);
+        let t = s.pipeline(req, false).await.unwrap();
+        e.wait_status(&t.id, TaskStatus::AwaitingApproval).await;
+        e.claude.push([Turn::editing("done", write_file), audit]);
+        let _approved = s.approve(&t.id).await.unwrap();
+        e.wait_status(&t.id, TaskStatus::Done).await;
+        let events = audit_events(&s, &t.id).await;
+        assert!(events.len() == 1 && events[0].0 == outcome, "{events:?}");
+        let asked = e.claude.turns().pop().unwrap();
+        assert!(asked.contains("not every step was reviewed"), "{asked}");
+        let skipped = s.report(&t.id).await.unwrap().skipped_reviews;
+        assert_eq!(
+            skipped.iter().any(|r| r.step == 0),
+            outcome == "skipped",
+            "{skipped:?}"
+        );
+        assert_eq!(
+            e.store.audit(&t.id).await.unwrap(),
+            Some(openchef_core::Audit::Clean)
+        );
+    }
     stop(&s).await;
 }
 

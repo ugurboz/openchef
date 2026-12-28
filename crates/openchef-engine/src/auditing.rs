@@ -1,7 +1,8 @@
 //! The integration audit of a pipeline (§7.5 phase 5, D-042): after the last step the
 //! task's verification runs on the integrated work, then a reviewer from a provider that
-//! implemented no step reads the whole diff. Blockers and majors become one appended fix
-//! step (D-112); everything else goes to the report.
+//! implemented no step reads the whole diff; when none can, a new session of one that did
+//! (D-151). Blockers and majors become one appended fix step (D-112); everything else goes
+//! to the report.
 
 use openchef_core::{Attempt, AttemptRole, AttemptStatus, Audit, Kind, Step, TaskStatus};
 use openchef_store::{FindingRow, NewAttempt};
@@ -12,7 +13,7 @@ use crate::engine::{Error, Run};
 use crate::events::EventKind;
 use crate::review::{self, Finding, Review};
 use crate::reviewing::{finding_rows, skip_reason};
-use crate::router::{Agent, Avoid};
+use crate::router::{Agent, Avoid, NoAgent};
 
 /// What follows the last verified step.
 pub(crate) enum AfterSteps {
@@ -184,7 +185,7 @@ impl Run<'_> {
             .collect()
     }
 
-    /// The whole-task review by a provider that implemented no step.
+    /// The whole-task review by a provider that implemented no step, or by a new session.
     async fn audit_review(
         &mut self,
         commands: &[String],
@@ -194,9 +195,10 @@ impl Run<'_> {
         if let Some(found) = self.reviewed_before().await? {
             return Ok(Reviewed::Findings(found));
         }
-        let final_step = self.steps.len() - 1;
-        let mut avoid = self.implementers().await?;
-        // Why the last auditor asked did not work out; the next provider takes over.
+        let implementers = self.implementers().await?;
+        // The providers whose auditor did not work out, and why the last one did not; the
+        // next provider takes over.
+        let mut failed: Vec<String> = Vec::new();
         let mut lost: Option<String> = None;
         loop {
             if !self.debate_left(0).await? {
@@ -204,19 +206,11 @@ impl Run<'_> {
                 self.audit_skipped(&why);
                 return Ok(Reviewed::Skipped(why));
             }
-            let routed =
-                self.e
-                    .cfg
-                    .router
-                    .route_independent(&self.task, &self.steps[final_step], &avoid);
-            let auditor = match routed {
+            let auditor = match self.route_auditor(&implementers, &failed) {
                 Ok(a) => a,
                 Err(no) => {
                     let why = lost.unwrap_or_else(|| {
-                        format!(
-                            "no provider that implemented none of the steps: {}",
-                            skip_reason(&no)
-                        )
+                        format!("no agent can audit the work: {}", skip_reason(&no))
                     });
                     self.audit_skipped(&why);
                     return Ok(Reviewed::Skipped(why));
@@ -230,14 +224,50 @@ impl Run<'_> {
             if let Some(why) = &lost {
                 self.notice(0, None, format!("{why}; {} audits instead", auditor.name));
             }
+            if !implementers.allows(&auditor) {
+                let own = format!(
+                    "no other provider can audit: a new session of {} reads the work",
+                    auditor.name
+                );
+                self.notice(0, None, own);
+            }
             match self.ask_auditor(&auditor, commands).await? {
                 Ok(findings) => return Ok(Reviewed::Findings(findings)),
                 Err(why) => {
-                    avoid.runtimes.push(auditor.runtime);
+                    failed.push(auditor.runtime);
                     lost = Some(why);
                 }
             }
         }
+    }
+
+    /// An auditor whose provider implemented no step. When none can work now, one whose
+    /// provider did: a session that did not write the code still finds most of what it
+    /// breaks, and otherwise nobody reads the change (D-151).
+    fn route_auditor(&self, implementers: &Avoid, failed: &[String]) -> Result<Agent, NoAgent> {
+        let router = &self.e.cfg.router;
+        let last = &self.steps[self.steps.len() - 1];
+        let mut others = implementers.clone();
+        others.runtimes.extend_from_slice(failed);
+        router
+            .route_independent(&self.task, last, &others)
+            .or_else(|no| {
+                let anyone = Avoid::runtimes(failed);
+                let own = router.route_independent(&self.task, last, &anyone);
+                own.map_err(|_| no)
+            })
+    }
+
+    /// Whether another agent read every planned step on its own.
+    async fn steps_reviewed(&self) -> Result<bool, Error> {
+        let attempts = self.store().attempts(&self.task.id).await?;
+        Ok(self.steps.iter().all(|s| {
+            attempts.iter().any(|a| {
+                a.step_index == s.index
+                    && a.role == AttemptRole::Review
+                    && a.status == AttemptStatus::Succeeded
+            })
+        }))
     }
 
     /// `auditor`'s recorded attempt: its findings, or why there are none.
@@ -298,6 +328,7 @@ impl Run<'_> {
             &self.task,
             &self.steps,
             commands,
+            self.steps_reviewed().await?,
             &review::bounded_diff(&diff),
         );
         let mut live = match self.open_session(a, auditor, None, None, 1).await {
@@ -315,7 +346,7 @@ impl Run<'_> {
         answered
     }
 
-    /// Every runtime whose implementer finished a step: the auditor shares none of them.
+    /// Every runtime whose implementer finished a step.
     async fn implementers(&self) -> Result<Avoid, Error> {
         let mut avoid = Avoid::default();
         for a in self.store().attempts(&self.task.id).await? {
