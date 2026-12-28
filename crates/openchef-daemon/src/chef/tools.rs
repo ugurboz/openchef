@@ -99,6 +99,11 @@ impl ChefTools {
         }
     }
 
+    /// Whether the user is away now (D-079).
+    pub(crate) fn user_away(&self) -> bool {
+        self.away.is_on()
+    }
+
     /// OpenChef's task worktrees, which Chef reads to check work (#509).
     pub(crate) fn worktrees(&self) -> &Path {
         &self.policies.worktrees

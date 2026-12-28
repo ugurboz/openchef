@@ -188,15 +188,24 @@ pub(crate) fn pool_view(p: &openchef_api::PoolQuota) -> serde_json::Value {
     serde_json::json!({ "pool": p.state.pool, "health": p.health.to_string(), "used": used })
 }
 
-/// The message Chef reads: why it is asked, then the work, quota and requests.
+/// What Chef hears with every digest while the user is away: nothing else tells it, and a
+/// question would stop the work until they are back.
+const USER_AWAY: &str = "The user is away. Ask them nothing and wait for no answer: start at \
+    once, decide each open point as they most likely want it, and say what you assumed when you \
+    tell them the result.\n";
+
+/// The message Chef reads: why it is asked, whether the user is `away`, then the work,
+/// quota and requests.
 pub(crate) fn digest(
     why: &[String],
+    away: bool,
     tasks: &[serde_json::Value],
     pools: &[serde_json::Value],
     pending: &[String],
 ) -> String {
     let body = serde_json::json!({ "tasks": tasks, "quota": pools, "pending_requests": pending });
-    format!("Digest — {}\n{body}", why.join("; "))
+    let away = if away { USER_AWAY } else { "" };
+    format!("Digest — {}\n{away}{body}", why.join("; "))
 }
 
 /// The user's messages, put before the digest: they come first (R7.O1).
