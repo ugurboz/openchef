@@ -118,7 +118,7 @@ pub fn bounded_diff(diff: &str) -> String {
 }
 
 /// The reviewer's instructions for one round; of the task's `request` only what the user
-/// changed since (D-111).
+/// changed since (D-111). `ends_plan`: no step comes after it.
 #[must_use]
 pub fn reviewer_prompt(
     request: &str,
@@ -126,7 +126,17 @@ pub fn reviewer_prompt(
     diff: &str,
     open: &[Finding],
     round: u32,
+    ends_plan: bool,
 ) -> String {
+    let started = if ends_plan {
+        format!(
+            "\n- This step ends the plan. {} No such test, and no reason why it cannot run \
+             here: a major, with the program's own file as `file`.",
+            crate::prompts::STARTED
+        )
+    } else {
+        String::new()
+    };
     let changes = crate::prompts::changes(request);
     let verify = step.verify.as_deref().unwrap_or("none");
     let earlier = if open.is_empty() {
@@ -156,7 +166,7 @@ pub fn reviewer_prompt(
          - Do not report what verification already proves, and do not invent requirements \
            the step does not state. A rule the repository writes down (README, \
            CONTRIBUTING, AGENTS.md, CLAUDE.md) is stated: code of this diff that breaks one \
-           is a major, with the rule quoted.\n\
+           is a major, with the rule quoted.{started}\n\
          - No findings is a valid answer.\n\
          {earlier}\n\
          Answer with the JSON findings only.\n\

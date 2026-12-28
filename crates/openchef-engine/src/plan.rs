@@ -176,11 +176,7 @@ pub fn planner_prompt(
          - `verify` must be able to pass as soon as its own step is done. A test runner that \
            finds no tests fails (`python3 -m unittest`, `pytest`), so put the tests in the step \
            whose code they test, or check that step another way.\n\
-         - When the goal is something people start (a server, a command, an app), one step has a \
-           test that starts it as its user does, in its own process, uses it once and stops it \
-           (a server on a free port: one real request). That step builds on every step the \
-           program is made of. Tests that import its parts pass while the program does not \
-           start.\n\
+         - {} That test belongs to a step that builds on every step the program is made of.\n\
          - Name in `verify` only programs this machine has: look each one up first \
            (Python may be `python3` or `python`; use the one found).\n\
          {sandbox}\
@@ -190,7 +186,8 @@ pub fn planner_prompt(
          {verify}\n\
          Answer with the JSON plan only.\n\
          \n\
-         {lessons}Goal:\n{goal}\n"
+         {lessons}Goal:\n{goal}\n",
+        crate::prompts::STARTED
     )
 }
 
@@ -467,7 +464,10 @@ mod tests {
     fn the_planner_has_the_program_started_once() {
         for mode in [Mode::Isolated, Mode::Team] {
             let p = planner_prompt("goal", None, mode, false, "");
-            assert!(p.contains("a test that starts it as its user does"), "{p}");
+            assert!(
+                p.contains("builds on every step the program is made of"),
+                "{p}"
+            );
         }
     }
 

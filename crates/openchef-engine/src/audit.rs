@@ -125,7 +125,9 @@ pub fn prompt(
         "{role}\
          - contracts between steps that do not match (names, types, formats, error handling);\n\
          - a step's work that another step undid, duplicated or left unwired;\n\
-         - the overall request not met although every step is.\n\
+         - the overall request not met although every step is;\n\
+         - a program no test starts. {} None: a major, with the \
+           program's own file as `file`.\n\
          \n\
          Rules:\n\
          - blocker: the request is not met or something breaks; major: a real defect; nit: \
@@ -140,6 +142,7 @@ pub fn prompt(
          \n\
          Request: {}\n\nPlan:\n{plan}\nVerification on the integrated work (passed): {verify}\n\n\
          Diff of the whole task:\n{diff}\n",
+        crate::prompts::STARTED,
         task.prompt.trim()
     )
 }
@@ -275,6 +278,24 @@ mod tests {
             assert!(text.contains("\n- contracts between steps"), "{text}");
             assert!(text.contains("not invent requirements."), "{text}");
         }
+    }
+
+    /// The step that ends the plan is held to a test that starts the program, by who
+    /// writes it and by who reads it; the steps before it are not.
+    #[test]
+    fn the_last_step_starts_the_program() {
+        let (t, s) = (task(), step(None));
+        let started = "starts it as its user does";
+        assert!(!crate::prompts::step_prompt(&t, &s, 2).contains(started));
+        assert!(crate::prompts::step_prompt(&t, &s, 1).contains(started));
+        let review = |last| crate::review::reviewer_prompt("r", &s, "+x", &[], 1, last);
+        assert!(!review(false).contains(started));
+        assert!(
+            review(true).contains("quoted.\n- This step ends the plan."),
+            "{}",
+            review(true)
+        );
+        assert!(prompt(&t, &[s], &[], true, "+x").contains(started));
     }
 
     fn blocker(id: &str, file: Option<&str>) -> Finding {

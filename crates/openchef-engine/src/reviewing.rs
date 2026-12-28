@@ -537,6 +537,7 @@ impl Run<'_> {
             &review::bounded_diff(&diff),
             open,
             round,
+            self.steps[i].index as usize == self.total(),
         );
         let answered = match self.open_session(&a, reviewer, None, None, 1).await {
             Ok(l) => {
