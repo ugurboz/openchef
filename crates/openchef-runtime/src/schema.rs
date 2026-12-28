@@ -61,29 +61,59 @@ impl Schema {
 /// The JSON value an agent answered with: the whole text, else the last ```` ```json ````
 /// (or bare ```` ``` ````) fence, else the outermost `{…}` or `[…]` span. It does not
 /// validate against a schema.
-#[must_use]
-pub fn extract(text: &str) -> Option<Value> {
+///
+/// # Errors
+///
+/// What is wrong with the answer, for a repair prompt.
+pub fn extract(text: &str) -> Result<Value, String> {
     let t = text.trim();
-    let container = |s: &str| {
-        (s.starts_with('{') || s.starts_with('['))
-            .then(|| serde_json::from_str(s).ok())
-            .flatten()
-    };
-    if let Some(v) = container(t) {
-        return Some(v);
-    }
-    if let Some(v) = last_fence(t).and_then(|f| serde_json::from_str(f).ok()) {
-        return Some(v);
-    }
-    for (open, close) in [('{', '}'), ('[', ']')] {
-        if let (Some(i), Some(j)) = (t.find(open), t.rfind(close))
-            && j > i
-            && let Ok(v) = serde_json::from_str(&t[i..=j])
-        {
-            return Some(v);
+    let whole = t.starts_with(['{', '[']).then_some(t);
+    let [object, array] = [('{', '}'), ('[', ']')].map(|(open, close)| {
+        let (i, j) = (t.find(open)?, t.rfind(close)?);
+        (j > i).then(|| &t[i..=j])
+    });
+    let mut problem = None;
+    for s in [whole, last_fence(t), object, array].into_iter().flatten() {
+        match parse(s) {
+            Ok(v) => return Ok(v),
+            Err(e) => problem = problem.or_else(|| Some(broken(s, &e))),
         }
     }
-    None
+    Err(problem.unwrap_or_else(|| "answer contains no JSON value".to_owned()))
+}
+
+/// What is wrong with `s`, with the words before it: a model cannot count columns.
+fn broken(s: &str, e: &serde_json::Error) -> String {
+    let line = s.lines().nth(e.line().saturating_sub(1)).unwrap_or("");
+    let read: Vec<char> = line
+        .char_indices()
+        .take_while(|(i, _)| *i < e.column())
+        .map(|(_, c)| c)
+        .collect();
+    let last: String = read[read.len().saturating_sub(60)..].iter().collect();
+    format!("answer is not valid JSON: {e}, right after `{last}`")
+}
+
+/// `s` as JSON. A backslash before a character JSON has no escape for (`\d`, `` \` ``)
+/// is taken as a plain one: agents write code into their answers, and one such escape
+/// would cost the whole answer.
+fn parse(s: &str) -> serde_json::Result<Value> {
+    serde_json::from_str(s).or_else(|e| {
+        let mut plain = String::with_capacity(s.len());
+        let mut chars = s.chars();
+        while let Some(c) = chars.next() {
+            plain.push(c);
+            if c == '\\'
+                && let Some(next) = chars.next()
+            {
+                if !r#""\/bfnrtu"#.contains(next) {
+                    plain.push('\\');
+                }
+                plain.push(next);
+            }
+        }
+        serde_json::from_str(&plain).map_err(|_| e)
+    })
 }
 
 fn last_fence(t: &str) -> Option<&str> {
@@ -176,13 +206,27 @@ mod tests {
                 "The plan is {\"steps\":[\"x\"]} as requested.",
                 json!({"steps": ["x"]}),
             ),
+            // Live: a whole plan was refused for one escape that JSON does not know.
+            (
+                r#"{"prompt":"send \`a; name=\"b\"\`, match \d+, C:\\x\n"}"#,
+                json!({"prompt": "send \\`a; name=\"b\"\\`, match \\d+, C:\\x\n"}),
+            ),
         ];
         for (input, want) in cases {
-            assert_eq!(extract(input), Some(want), "{input:?}");
+            assert_eq!(extract(input), Ok(want), "{input:?}");
         }
-        for input in ["", "no json here", "{broken", r#""just a string""#] {
-            assert_eq!(extract(input), None, "{input:?}");
+        for input in ["", "no json here", r#""just a string""#] {
+            let none = Err("answer contains no JSON value".to_owned());
+            assert_eq!(extract(input), none, "{input:?}");
         }
+        // The agent is asked again: it hears what is wrong with the JSON it did send, and
+        // where in its own words, as it cannot count columns.
+        let broken = extract(r#"{"prompt":"İndir: filename="a.json" ile"}"#).unwrap_err();
+        assert!(
+            broken.starts_with("answer is not valid JSON: ")
+                && broken.ends_with(r#", right after `{"prompt":"İndir: filename="a`"#),
+            "{broken}"
+        );
     }
 
     #[test]

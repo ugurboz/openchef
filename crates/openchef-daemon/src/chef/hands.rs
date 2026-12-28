@@ -13,6 +13,8 @@ const MAX_TEXT: usize = 4_000;
 /// How often Chef has a stopped task tried again, with no step done since, before it is
 /// the user's (D-108).
 const MAX_RETRIES: usize = 2;
+/// The same with the tries no agent got to work in: another agent may still do the task.
+const MAX_STARTS: usize = 5;
 
 /// Carries out Chef's tool calls after checking them (D-046): every call names a
 /// reason, touches one existing task or request, and is recorded on that task. No tool
@@ -421,20 +423,34 @@ fn moves(a: &Args) -> bool {
 }
 
 /// How often Chef had the task tried again since its last step was verified: a long task
-/// that stops on several steps is not one that is stuck.
+/// that stops on several steps is not one that is stuck. The tries in which an agent
+/// worked, and all of them: a model the account refuses says nothing about the task.
 pub(super) fn tried(
     steps: &[openchef_core::Step],
     done: &[openchef_store::ChefActionRow],
-) -> usize {
+    attempts: &[openchef_core::Attempt],
+    worked: &[i64],
+) -> (usize, usize) {
     let verified = steps
         .iter()
         .filter(|s| s.status == openchef_core::StepStatus::Verified)
         .map(|s| s.updated_at)
         .max();
-    done.iter()
+    let tries: Vec<_> = done
+        .iter()
         .filter(|c| c.tool == "retry" && !c.message.starts_with("refused: "))
-        .filter(|c| verified.is_none_or(|v| c.at > v))
-        .count()
+        .map(|c| c.at)
+        .filter(|at| verified.is_none_or(|v| *at > v))
+        .collect();
+    let idle = tries.iter().enumerate().filter(|(i, from)| {
+        let until = tries.get(i + 1);
+        let mut of_try = attempts
+            .iter()
+            .filter(|a| a.started_at >= **from && until.is_none_or(|u| a.started_at < *u))
+            .peekable();
+        of_try.peek().is_some() && of_try.all(|a| !worked.contains(&a.id))
+    });
+    (tries.len() - idle.count(), tries.len())
 }
 
 impl Hands {
@@ -446,10 +462,11 @@ impl Hands {
         let why = text_of(TOOL, "reason", a.reason.as_deref())?;
         let advice = text_of(TOOL, "text", a.text.as_deref())?;
         let d = s.get(&id).await.map_err(|e| e.to_string())?;
-        let tried = tried(&d.steps, &d.chef);
-        if tried >= MAX_RETRIES {
+        let worked = s.worked_attempts(&id).await.map_err(|e| e.to_string())?;
+        let (stuck, all) = tried(&d.steps, &d.chef, &d.attempts, &worked);
+        if stuck >= MAX_RETRIES || all >= MAX_STARTS {
             return Err(format!(
-                "task {id} was already tried again {tried} times and no step was done since: \
+                "task {id} was already tried again {all} times and no step was done since: \
                  tell the user with say what is wrong and what you suggest"
             ));
         }
