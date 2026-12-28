@@ -1,13 +1,16 @@
 //! `openchef approvals|approve|deny|answer`, ported from Go `internal/cli/approvals.go`.
 
+use std::collections::BTreeMap;
 use std::io::Write;
 
 use openchef_api::{ApprovalListParams, DecideParams, ListParams, Verdict, friendly};
 use openchef_config::Paths;
+use openchef_core::{Approval, TaskId};
 use time::OffsetDateTime;
 
 use crate::cli::ApprovalsArgs;
 use crate::commands::daemon::{CLIENT_NAME, client_runtime, report};
+use crate::commands::tasks::state;
 use crate::exit;
 use crate::output::table;
 use crate::render::{since, what};
@@ -140,39 +143,61 @@ pub(crate) fn deferred(
             limit: None,
         };
         let result = c.approvals(&params).await;
+        // The state of the tasks that asked; one that cannot be read costs its cell only.
+        let mut states = BTreeMap::new();
+        if !args.json {
+            for id in result.iter().flatten().filter_map(|a| a.task_id.as_ref()) {
+                if !states.contains_key(id)
+                    && let Ok(d) = c.get(id.as_str()).await
+                {
+                    let _new = states.insert(id.clone(), state(&d.task));
+                }
+            }
+        }
         c.close();
         let list = result.map_err(|e| anyhow::anyhow!(friendly(&e)))?;
         if args.json {
             report(out, true, &list, "")?;
             return Ok(exit::OK);
         }
-        if list.is_empty() {
-            writeln!(out, "nothing was deferred")?;
-            return Ok(exit::OK);
-        }
-        let now = OffsetDateTime::now_utc();
-        let mut rows = vec![
-            ["ID", "TASK", "AGENT", "DEFERRED", "REQUEST", "WHY"]
-                .map(str::to_owned)
-                .to_vec(),
-        ];
-        for a in &list {
-            rows.push(vec![
-                a.id.to_string(),
-                a.on(),
-                a.who().to_owned(),
-                since(a.created_at, now),
-                first_line(&what(a), 50),
-                first_line(a.answer.as_deref().unwrap_or(""), 50),
-            ]);
-        }
-        out.write_all(table(&rows).as_bytes())?;
-        writeln!(
-            out,
-            "\napprove one once its task has stopped: openchef deferred approve <id>\nreject one: openchef deferred reject <id> [reason]"
-        )?;
+        out.write_all(deferred_text(&list, &states).as_bytes())?;
         Ok(exit::OK)
     })
+}
+
+/// The deferred requests, each with the state of the task that asked.
+fn deferred_text(list: &[Approval], states: &BTreeMap<TaskId, String>) -> String {
+    if list.is_empty() {
+        return "nothing was deferred\n".to_owned();
+    }
+    let now = OffsetDateTime::now_utc();
+    let mut rows = vec![
+        [
+            "ID", "TASK", "STATUS", "AGENT", "DEFERRED", "REQUEST", "WHY",
+        ]
+        .map(str::to_owned)
+        .to_vec(),
+    ];
+    for a in list {
+        let state = a.task_id.as_ref().and_then(|id| states.get(id));
+        rows.push(vec![
+            a.id.to_string(),
+            a.on(),
+            state.map_or_else(|| "-".to_owned(), Clone::clone),
+            a.who().to_owned(),
+            since(a.created_at, now),
+            first_line(&what(a), 50),
+            first_line(a.answer.as_deref().unwrap_or(""), 50),
+        ]);
+    }
+    let mut text = table(&rows);
+    if states.values().any(|s| s.starts_with("done")) {
+        text.push_str("\na done task finished without it: approve only what you still want\n");
+    }
+    text.push_str(
+        "\napprove one once its task has stopped: openchef deferred approve <id>\nreject one: openchef deferred reject <id> [reason]\n",
+    );
+    text
 }
 
 /// A request id as typed: `12` or `#12`.

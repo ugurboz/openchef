@@ -852,7 +852,8 @@ fn deferred_lists_and_rejects() {
         code == exit::OK
             && table.contains("git push origin main")
             && table.contains("network")
-            && table.contains(&id),
+            && table.contains(&format!("{id}  running"))
+            && !table.contains("finished without it"),
         "deferred: {err}\n{table}"
     );
     let n = deferred.id.to_string();
@@ -870,6 +871,15 @@ fn deferred_lists_and_rejects() {
     assert!(out.contains("nothing was deferred"), "{out}");
     let (code, _, _) = e.cli(&["cancel", &id]);
     assert_eq!(code, exit::OK);
+}
+
+/// The list tells the user that the task got there without the deferred request.
+fn says_the_task_is_done(e: &CliEnv, id: &str) {
+    let list = e.cli(&["deferred"]).1;
+    assert!(
+        list.contains(&format!("{id}  done")) && list.contains("finished without it"),
+        "{list}"
+    );
 }
 
 /// R7.2 acceptance: a request deferred while the user was away is approved afterwards.
@@ -905,6 +915,7 @@ fn deferred_approve_finishes_the_work() {
         "deferred: {err}\n{table}"
     );
     let n = deferred[0].id.to_string();
+    says_the_task_is_done(&e, &id);
 
     let (code, out, err) = e.cli(&["deferred", "approve", &n]);
     assert!(

@@ -163,7 +163,10 @@ async fn services(
     methods.extend(crate::away::away_methods(away));
     methods.extend(crate::sandbox::system_check_methods());
     methods.extend(crate::clis::system_methods(failures));
-    methods.extend(crate::chat::chat_methods(chat, on_said(chef.clone())));
+    methods.extend(crate::chat::chat_methods(
+        chat,
+        on_said(chef.clone(), Arc::clone(&catalog)),
+    ));
     answer_what_was_left(&service, &chef).await;
     methods.extend(crate::projects::project_methods(finder));
     methods.extend(crate::gc::start(&service, cfg.retention.days, &paths));
@@ -195,10 +198,13 @@ async fn services(
     })
 }
 
-/// Hands Chef what the user says.
-fn on_said(chef: Chef) -> crate::chat::OnSaid {
+/// Hands a message to Chef, and has the model lists read meanwhile: Chef asks for them
+/// before it gives work out, and a CLI may take 20 s to answer.
+fn on_said(chef: Chef, catalog: Arc<crate::catalog::Catalog>) -> crate::chat::OnSaid {
     Arc::new(move |said| {
-        let chef = chef.clone();
+        let (chef, catalog) = (chef.clone(), Arc::clone(&catalog));
+        // What it reads is kept in the catalog; the task needs no handle.
+        drop(tokio::spawn(async move { catalog.current().await }));
         Box::pin(async move { chef.said(said).await })
     })
 }
