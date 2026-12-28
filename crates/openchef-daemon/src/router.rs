@@ -863,6 +863,15 @@ fn no_agent(reason: String, refused: &[Refusal], quota: bool) -> NoAgent {
     }
 }
 
+/// `task` without the agent and the model Chef chose for it.
+fn unpicked(task: &Task) -> Task {
+    Task {
+        agent_pin: None,
+        model_pin: None,
+        ..task.clone()
+    }
+}
+
 impl QuotaRouter {
     /// Why the agent `name` cannot take `task`'s work: what the task needs that the
     /// agent does not take in (D-096); `None` when it takes all of it.
@@ -896,6 +905,7 @@ impl QuotaRouter {
         step: &Step,
         exclude: &[String],
         runtime: Option<&str>,
+        counters: &Mutex<Counters>,
     ) -> Result<Agent, NoAgent> {
         let importance = step.importance.at_least(task.importance);
         let now = self.quota.now();
@@ -985,7 +995,7 @@ impl QuotaRouter {
                 // D-097: a CLI Chef or the user chose takes any of its agents' tiers.
                 any_tier: runtime.is_some(),
             };
-            self.choose(req, &cands, &self.counters, |a| {
+            self.choose(req, &cands, counters, |a| {
                 self.with_task_model(task, a.clone()).model
             })
             .map_err(|e| no_agent(e.to_string(), &refused, quota_bound(&cands)))?
@@ -1022,6 +1032,13 @@ impl QuotaRouter {
         let working: Vec<Candidate> = cands.iter().filter(|c| !refused(c)).cloned().collect();
         let mut counters = counters.lock().unwrap_or_else(PoisonError::into_inner);
         choose(req, &working, &mut counters).or_else(|_| choose(req, cands, &mut counters))
+    }
+
+    /// D-108: whether Chef's pick for `task`, refused with `no`, is spent or cannot run.
+    /// The step goes on elsewhere then, as an unpinned one does, instead of waiting for
+    /// the reset.
+    fn lets_go(&self, task: &Task, no: &NoAgent, exclude: &[String]) -> bool {
+        task.chef_pick && no.quota && !self.pick_is_busy(task, exclude)
     }
 
     /// Whether Chef's pick for `task` only waits for a free session, which comes soon
@@ -1071,22 +1088,26 @@ impl QuotaRouter {
 
 impl Router for QuotaRouter {
     fn route(&self, task: &Task, step: &Step, exclude: &[String]) -> Result<Agent, NoAgent> {
-        let no = match self.route_among(task, step, exclude, None) {
-            Err(no) if task.chef_pick && no.quota && !self.pick_is_busy(task, exclude) => no,
+        let no = match self.route_among(task, step, exclude, None, &self.counters) {
+            Err(no) if self.lets_go(task, &no, exclude) => no,
             done => return done,
         };
-        // D-108: Chef's pick is spent or cannot run. The step goes on elsewhere, as an
-        // unpinned one does, instead of waiting for the reset.
-        let free = Task {
-            agent_pin: None,
-            model_pin: None,
-            ..task.clone()
-        };
-        self.route_among(&free, step, exclude, None)
+        self.route_among(&unpicked(task), step, exclude, None, &self.counters)
             .map_err(|other| NoAgent {
                 resume_at: [no.resume_at, other.resume_at].into_iter().flatten().min(),
                 ..other
             })
+    }
+
+    fn stands_in(&self, task: &Task, step: &Step) -> Option<(Agent, String)> {
+        // Only a question: it takes no turn of a round robin.
+        let counters = Mutex::new(Counters::default());
+        let no = self
+            .route_among(task, step, &[], None, &counters)
+            .err()
+            .filter(|no| self.lets_go(task, no, &[]))?;
+        let agent = self.route_among(&unpicked(task), step, &[], None, &counters);
+        Some((agent.ok()?, no.reason))
     }
 
     fn route_runtime(&self, task: &Task, step: &Step, runtime: &str) -> Result<Agent, NoAgent> {
@@ -1111,7 +1132,7 @@ impl Router for QuotaRouter {
             agent_pin: task.user_pin().map(str::to_owned),
             ..task.clone()
         };
-        self.route_among(&unpinned, step, &[], Some(runtime))
+        self.route_among(&unpinned, step, &[], Some(runtime), &self.counters)
             .map_err(|e| NoAgent {
                 reason: format!("no {runtime} agent: {}", e.reason),
                 ..e
@@ -1595,12 +1616,21 @@ mod tests {
         }
         let (mut task, step) = work(Importance::Normal, Some("opus"));
         task.chef_pick = true;
+        assert!(r.stands_in(&task, &step).is_none(), "the pick holds");
         q.set("claude-max", 1.0, H4);
         assert_eq!(
             r.route(&task, &step, &[]).unwrap().name,
             "gpt",
             "spent before the step started"
         );
+        // Chef and the user hear it: Chef told them who does the work.
+        let (agent, why) = r.stands_in(&task, &step).unwrap();
+        assert!(
+            agent.name == "gpt" && why.contains("opus: exhausted"),
+            "{why}"
+        );
+        task.chef_pick = false;
+        assert!(r.stands_in(&task, &step).is_none(), "the user's waits");
     }
 
     /// D-097: the user's `/model` pin to a fast model runs normal work on that CLI

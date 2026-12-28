@@ -1323,6 +1323,11 @@ pub(super) async fn start_task(
         out.push_str(" with the user's choices: ");
         out.push_str(&summary);
     }
+    if let Some((agent, why)) = s.stands_in(&task) {
+        let runs = agent.runs();
+        let told = format!("; {runs} does it, not your pick: {why}. Tell the user who does it");
+        out.push_str(&told);
+    }
     Ok(out)
 }
 

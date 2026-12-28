@@ -58,6 +58,13 @@ pub trait Router: Send + Sync {
         None
     }
 
+    /// Who takes `step` in place of the agent or model Chef chose for `task`, and why:
+    /// what [`Router::route`] decides when the pick cannot run now (D-108). `None` when
+    /// the pick holds, or nobody can take the step.
+    fn stands_in(&self, _task: &Task, _step: &Step) -> Option<(Agent, String)> {
+        None
+    }
+
     /// Whether `task`'s step may move to the agent `name` now (a reassignment, D-046):
     /// the task's pin and the agent's pool admission bind it as they bind routing.
     ///
