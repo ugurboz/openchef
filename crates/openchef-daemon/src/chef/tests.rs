@@ -4879,6 +4879,19 @@ async fn the_users_words_are_found_behind_chefs_own() {
     d.rig.chef.stop().await;
 }
 
+/// The digest that carries the user's words says what they are for, before the English work.
+#[test]
+fn a_digest_with_the_users_words_asks_for_their_language() {
+    let ask = "in the language of user_wrote";
+    let ended = serde_json::json!({ "task": "a", "user_wrote": "bunu bitir" });
+    let text = super::digest(&["task a done".into()], false, &[ended], &[], &[]);
+    let (asked, words) = (text.find(ask), text.find("bunu bitir"));
+    assert!(asked.is_some() && asked < words, "{text}");
+    let running = serde_json::json!({ "task": "a" });
+    let text = super::digest(&["heartbeat".into()], false, &[running], &[], &[]);
+    assert!(!text.contains(ask), "{text}");
+}
+
 /// D-126, D-133: Chef's role says it works as Claude Code does, with the user's own setup
 /// and under their mode, and manages the other CLIs as its subagents: big work as tasks,
 /// split without being asked, each result read; read-only while the user is away, with its
