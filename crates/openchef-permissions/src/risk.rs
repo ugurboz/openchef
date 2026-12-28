@@ -1453,6 +1453,123 @@ mod tests {
         }
     }
 
+    /// A command of an agent whose shell is cmd (`cmd.exe /d /s /c`) or not known
+    /// (`unknown-shell -c`), as the ACP adapter hands it on (D-147).
+    fn in_shell(shell: &str, script: &str) -> String {
+        format!("{shell} '{}'", script.replace('\'', r"'\''"))
+    }
+
+    /// D-147: cmd is read as cmd reads it, or not at all. Every line that asks has a
+    /// harmless sibling that stays routine.
+    #[test]
+    fn cmd_scripts_that_mislead_are_critical() {
+        let e = env();
+        let c = classifier(&e, &[], &[]);
+        let risk = |script: &str| bash(&c, &in_shell("cmd.exe /d /s /c", script));
+        for script in [
+            "echo \"a & del b.txt\"",
+            "echo a",
+            "cat README.md",
+            "echo a b",
+            "rg -n \"def add\" src",
+            "cat README.md | head -5 && ls src",
+            "cd src && cat main.rs",
+            "echo a > notes.txt",
+            "echo \"a > b | c < d\"",
+        ] {
+            assert_eq!(risk(script), Risk::Routine, "{script}");
+        }
+        for script in [
+            "echo 'a & del b.txt'",
+            "echo a # & del b.txt",
+            "cat %USERPROFILE%/.ssh/id_rsa",
+            "echo \"%USERPROFILE%\"",
+            "echo !PATH!",
+            "echo \"a\" ^& del b.txt",
+            "echo \\& del b.txt",
+            "echo \\; rm b.txt",
+            // An odd number of `"`, for cmd, before what bash takes for text.
+            "echo \"a \\\" & del b.txt \"",
+            "echo \"a \\\" | del b.txt \"",
+            "echo \"a \\\" > ../b.txt \"",
+            "echo \"a \\\" < ../b.txt \"",
+            "echo \"a & del b.txt",
+            "echo \"a\n\" & del b.txt",
+            "echo a\ndel b.txt",
+            "echo a\r\nls",
+            // One argument for the program, two commands for bash.
+            "git diff a;ls --output=x",
+            "ls && ((del b.txt))",
+            "ls && [[ a > ../x ]]",
+            "cat ../secret.txt",
+            "del b.txt",
+            "",
+        ] {
+            assert_eq!(risk(script), Risk::Critical, "{script}");
+        }
+        // cmd keeps every `\`.
+        if cfg!(windows) {
+            assert_eq!(risk("cat src\\main.rs"), Risk::Routine);
+            assert_eq!(risk("cat src\\..\\..\\secret.txt"), Risk::Critical);
+        }
+        // Only the adapter's form is read.
+        for line in [
+            "cmd.exe /c 'echo a'",
+            "cmd /d /s /c 'echo a'",
+            "./cmd.exe /d /s /c 'echo a'",
+            "cmd.exe /d /s /c echo a",
+        ] {
+            assert_eq!(bash(&c, line), Risk::Critical, "{line}");
+        }
+    }
+
+    /// D-147: of a shell nobody knows, only what all three read alike is routine.
+    #[test]
+    fn scripts_for_an_unknown_shell_must_read_alike() {
+        let e = env();
+        let c = classifier(&e, &[], &[]);
+        let risk = |script: &str| bash(&c, &in_shell("unknown-shell -c", script));
+        for script in [
+            "echo \"a & del b.txt\"",
+            "echo a",
+            "cat README.md",
+            "rg -n \"def add\" src",
+            "cd src && cat main.rs",
+            "ls src | head -5",
+        ] {
+            assert_eq!(risk(script), Risk::Routine, "{script}");
+        }
+        for script in [
+            "echo 'a & del b.txt'",
+            "echo a # & del b.txt",
+            "cat %USERPROFILE%/.ssh/id_rsa",
+            "echo \\; rm b.txt",
+            "cat src\\main.rs",
+            // Words of their own in PowerShell only.
+            "cat a.txt,../secret.txt",
+            "rg -m1./../secret.txt x",
+            "echo \"a`nb\"",
+            // bash only.
+            "for f in a b & do cat a; done",
+            "",
+        ] {
+            assert_eq!(risk(script), Risk::Critical, "{script}");
+        }
+    }
+
+    /// D-147: what PowerShell runs as a second command, for agy, OpenCode and Gemini.
+    #[test]
+    fn a_backslash_escapes_nothing_in_powershell() {
+        let e = env();
+        let c = classifier(&e, &[], &[]);
+        // `rm b.txt` itself is routine in the worktree: it is judged, not printed.
+        let seen = crate::shell::split(&ps(r"echo \; rm b.txt")).unwrap();
+        assert_eq!(seen[1].args, ["rm", "b.txt"]);
+        assert_eq!(bash(&c, &ps(r"echo \; rm ../b.txt")), Risk::Critical);
+        assert_eq!(bash(&c, &ps("echo '; rm b.txt'")), Risk::Routine);
+        assert_eq!(bash(&c, &ps("echo a; cat README.md")), Risk::Routine);
+    }
+
     #[test]
     fn builtin_critical_commands() {
         let e = env();

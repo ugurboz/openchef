@@ -18,6 +18,9 @@ pub(super) enum WinShell {
     PowerShell,
     /// `cmd`.
     Cmd,
+    /// `unknown-shell`: no program, but how an adapter hands on a command when it does
+    /// not know the agent's shell (D-147).
+    Unknown,
 }
 
 /// The Windows interpreter `program` names, with or without a folder (`\` or `/`) and
@@ -31,6 +34,7 @@ pub(super) fn windows_shell(program: &str) -> Option<WinShell> {
     match name.strip_suffix(".exe").unwrap_or(&name) {
         "powershell" | "pwsh" => Some(WinShell::PowerShell),
         "cmd" => Some(WinShell::Cmd),
+        "unknown-shell" => Some(WinShell::Unknown),
         _ => None,
     }
 }

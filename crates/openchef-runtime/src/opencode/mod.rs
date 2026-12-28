@@ -19,7 +19,13 @@ pub const NAME: &str = "opencode";
 
 /// OpenChef's configuration for OpenCode, given as `OPENCODE_CONFIG_CONTENT`, which
 /// OpenCode applies over the user's and the project's: every tool asks.
-pub(crate) const CONFIG: &str = r#"{"permission":"ask","autoupdate":false}"#;
+/// On Windows it also sets the shell, which the user's configuration or `SHELL` would
+/// choose otherwise: the permission rules must know how a command is read (D-147).
+pub(crate) const CONFIG: &str = if cfg!(windows) {
+    r#"{"permission":"ask","autoupdate":false,"shell":"powershell"}"#
+} else {
+    r#"{"permission":"ask","autoupdate":false}"#
+};
 
 /// How to run OpenCode.
 #[derive(Debug, Clone)]
@@ -157,6 +163,7 @@ mod tests {
     fn every_tool_asks() {
         let config: serde_json::Value = serde_json::from_str(CONFIG).unwrap();
         assert_eq!(config["permission"], "ask");
+        assert_eq!(config["shell"] == "powershell", cfg!(windows));
         assert_eq!(
             env(),
             [

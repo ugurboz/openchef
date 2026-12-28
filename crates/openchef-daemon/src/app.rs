@@ -17,7 +17,7 @@ use openchef_runtime::claude::{ClaudeOptions, ClaudeRuntime};
 use openchef_runtime::codex::{CodexOptions, CodexRuntime};
 use openchef_runtime::cursor::{CursorOptions, CursorRuntime};
 use openchef_runtime::opencode::{OpenCodeOptions, OpenCodeRuntime};
-use openchef_runtime::{McpServer, SessionSpec};
+use openchef_runtime::{McpServer, SessionSpec, WindowsShell};
 use openchef_store::Store;
 use time::{OffsetDateTime, UtcOffset};
 use tokio_util::sync::CancellationToken;
@@ -309,11 +309,13 @@ fn runtimes(version: &str, cfg: &Config) -> Runtimes {
     runtimes.insert("opencode".into(), Arc::new(opencode) as Arc<dyn DynRuntime>);
     runtimes.insert("cursor".into(), Arc::new(cursor) as Arc<dyn DynRuntime>);
     for a in cfg.agents.values().filter_map(|a| a.acp.as_ref()) {
-        let options = openchef_runtime::generic::GenericOptions::new(
+        let mut options = openchef_runtime::generic::GenericOptions::new(
             a.command.clone(),
             a.args.clone(),
             version.to_owned(),
         );
+        let comspec = std::env::var("ComSpec").ok();
+        options.shell = WindowsShell::of_agent(&a.id, comspec.as_deref());
         let runtime = openchef_runtime::generic::GenericRuntime::new(options);
         runtimes.insert(a.id.clone(), Arc::new(runtime) as Arc<dyn DynRuntime>);
     }

@@ -1647,3 +1647,20 @@ fn private_files_are_private_in_every_spelling() {
         );
     }
 }
+
+/// D-147: a script that cmd reads in another way than bash still meets the refusing
+/// rules, and none of its commands is offered for "don't ask again".
+#[test]
+fn a_cmd_script_meets_the_refusing_rules() {
+    for shell in ["cmd.exe /d /s /c", "unknown-shell -c"] {
+        for script in [
+            "git push origin main",
+            "echo %PATH% && git push origin main",
+        ] {
+            let cmds = split(&format!("{shell} '{script}'")).unwrap();
+            let push = cmds.last().unwrap();
+            assert_eq!(push.args, ["git", "push", "origin", "main"], "{shell}");
+            assert_eq!(push.dynamic, script.contains('%'), "{shell} {script}");
+        }
+    }
+}

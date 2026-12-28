@@ -51,7 +51,10 @@ impl Actor {
             }
             cli::describe(call);
         }
-        let request = p.approval_request(self.session.clone(), raw, self.ask_user_name());
+        let mut request = p.approval_request(self.session.clone(), raw, self.ask_user_name());
+        if cfg!(windows) {
+            request.command = request.command.map(|c| self.cli.shell().command(&c));
+        }
         let own_question = self
             .ask_user_name()
             .is_some_and(|n| request.tool == format!("mcp__{n}__ask_user"));
