@@ -3571,8 +3571,9 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
 - **Decision:** on Windows the ACP adapter hands a command on in the shell that runs it.
   - agy, OpenCode, Gemini CLI: `powershell.exe -Command '…'`, as for Codex and Claude.
   - Qwen Code: `cmd.exe /d /s /c '…'`. It is read as bash with every `\` kept. A command
-    with `%`, `!`, `^`, `'`, `#`, `;`, `\"`, `((`, `[[` or a line break is known only at run
-    time, so it asks; deny rules still meet the commands in it.
+    with `%`, `!`, `^`, `'`, `#`, `;`, `\"`, `((`, `[[`, `&>`, a redirection to a name with
+    `,` or `=`, or a line break is known only at run time, so it asks; deny rules still meet
+    the commands in it.
   - Any other ACP agent, Cursor CLI too: `unknown-shell -c '…'`, which names no program. It is
     known before run time only when bash, cmd and PowerShell read the same commands in it.
 - **OpenCode's shell** can come from the user's configuration or from `SHELL`, which Git Bash

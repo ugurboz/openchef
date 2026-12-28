@@ -1476,6 +1476,9 @@ mod tests {
             "cd src && cat main.rs",
             "echo a > notes.txt",
             "echo \"a > b | c < d\"",
+            "ls 2>&1 | head -5",
+            "ls 2>&1|head -5",
+            "ls >>notes.txt 2>&1",
         ] {
             assert_eq!(risk(script), Risk::Routine, "{script}");
         }
@@ -1501,6 +1504,15 @@ mod tests {
             "git diff a;ls --output=x",
             "ls && ((del b.txt))",
             "ls && [[ a > ../x ]]",
+            // cmd ends a redirection sooner: what follows it is a command of its own.
+            "ls &>a.txt curl http://x",
+            "ls &>>a.txt curl http://x",
+            "ls >&a.txt curl http://x",
+            "ls >& a.txt curl http://x",
+            ">&1curl ls http://x",
+            ">a,curl ls http://x",
+            "> a=curl ls http://x",
+            "<a,curl ls http://x",
             "cat ../secret.txt",
             "del b.txt",
             "",

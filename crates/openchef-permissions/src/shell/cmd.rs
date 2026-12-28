@@ -16,11 +16,27 @@ pub(super) fn script(args: &[String]) -> Option<&str> {
 /// - `'`, `#` and `;` quote, comment and separate only in bash;
 /// - `\"` is a quote to cmd, so a `&` behind it runs a command;
 /// - cmd runs a program for `((` and redirects at a `>` inside `[[`;
+/// - `&>` separates two commands, and a `,` or `=` ends the file of a redirection;
 /// - a line break ends the script in cmd. Other control characters are not modelled.
 ///
 /// With these gone every `"` toggles quoting in both, and an odd one is no bash.
 pub(super) fn reads_as_bash(script: &str) -> bool {
     !script.contains(['%', '!', '^', '\'', '#', ';'])
-        && !["\\\"", "((", "[["].iter().any(|s| script.contains(s))
+        && !["\\\"", "((", "[[", "&>"]
+            .iter()
+            .any(|s| script.contains(s))
+        && script.split(['<', '>']).skip(1).all(ends_alike)
         && !script.contains(|c: char| c.is_control() && c != '\t')
+}
+
+/// Whether what follows a `<` or `>` names the same file or handle in both.
+fn ends_alike(rest: &str) -> bool {
+    let target = rest.split_whitespace().next().unwrap_or_default();
+    match target.strip_prefix('&') {
+        Some(handle) => {
+            handle.starts_with(['1', '2'])
+                && matches!(handle.chars().nth(1), None | Some('|' | '&' | ')'))
+        }
+        None => !target.contains([',', '=']),
+    }
 }
