@@ -3655,3 +3655,21 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   changes nothing.
 - **Consequences:** the plan box and `openchef plan` show it, and Chef's `edit_plan` can set
   it. Reviews are routed as before, to another provider than the step's.
+
+## D-154 — CI checks what the documentation points at
+*2026-12-28 · maintainer*
+
+- **Context:** agents take what the repository says for true. `AGENTS.md` still told them to
+  port Go tests first and to clone the Go version, months after the port. The architecture
+  listed OpenCode as planned, left Cursor and the registry agents out, and named two folders
+  that do not exist. Nobody noticed, because nothing reads these files but agents. (Prompted
+  by OpenAI's article on harness engineering, which checks its documents in CI.)
+- **Options:** (a) read them again from time to time; (b) a regular agent run that compares
+  them with the code; (c) a script in CI for what a program can decide.
+- **Challenge:** (c) finds a wrong path or number, not a sentence that is no longer true.
+  (b) finds those and costs a session each time.
+- **Decision:** (c), `scripts/check_docs.py`, in the Lint job, also for changes of documents
+  only: every decision named anywhere has its one entry, every relative link leads to a file,
+  and every path in `AGENTS.md` and the architecture exists. Its messages say what to do.
+  (b) by hand, before a release.
+- **Consequences:** a file moved or removed fails CI until the two documents say so.

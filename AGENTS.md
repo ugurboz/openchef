@@ -1,21 +1,20 @@
 # AGENTS.md — rules for every agent working in this repository
 
 You are working on **OpenChef**, a local orchestrator for AI coding agents (Claude Code,
-Codex, Antigravity), written in Rust. Contributors drive you through task cards; a lead
+Codex, Antigravity, OpenCode, Cursor and any ACP agent), written in Rust. Contributors drive you through task cards; a lead
 reviewer (also an agent) reviews every pull request. Follow these rules exactly. If a
 rule and the task card disagree, stop and ask on the issue.
 
 ## 1. Sources of truth (read before you write code)
 
-1. Your **task card**: the GitHub issue you were given (also in `docs/plan/tasks/`). Its
-   *Scope* list is a hard boundary.
-2. `docs/architecture.md`: what OpenChef does. Read the sections your card links.
-3. `docs/decisions/log.md`: why. D-001…D-026 come from the Go implementation and still
-   bind behaviour; D-027+ are Rust-era rules.
-4. **The Go reference** (`ugurboz/openchef-go`, tag `go-reference`): the behavioural
-   spec for every ported crate. Clone it next to this repo
-   (`git clone --branch go-reference https://github.com/ugurboz/openchef-go ../openchef-go`)
-   and read the Go package and its tests your card names.
+1. Your **task card**: the GitHub issue you were given (older ones are in
+   `docs/plan/tasks/`). Its *Scope* list is a hard boundary.
+2. `docs/architecture.md`: what OpenChef does. Read the sections your card links; §16 says
+   which crate holds what.
+3. `docs/decisions/log.md`: why. Search it for the thing you are about to change
+   (`grep -n "merge queue" docs/decisions/log.md`): a rule that looks odd often has an entry.
+   A later entry that amends an earlier one wins.
+4. `docs/user-guide.md`: what users are told. A change they can see changes it too.
 5. `docs/research/` and `testdata/`: recorded protocol findings and transcripts. Never
    edit `testdata/` files by hand.
 
@@ -25,11 +24,11 @@ Do not invent behaviour that none of these describe. Ask instead (§7).
 
 1. `git switch main && git pull`, then `git switch -c <your-name>/<issue>-<slug>`
    (example: `elif/12-store-migrations`).
-2. Read the card, the linked architecture sections and the Go reference files.
-3. **Port the tests first.** Bring over every test of the named Go package (same
-   names in `snake_case`, same cases), see them fail, then write the code that makes
-   them pass. A Go test you drop needs a one-line reason in the PR description.
-4. Run the full local gate (§4) until it is clean.
+2. Read the card, the linked architecture sections and the decisions about it.
+3. **Write the test first.** It names the behaviour and, for a bug, fails for the reason the
+   user saw. Then write the code that makes it pass.
+4. Run the full local gate (§4) until it is clean, then try the change in the real program:
+   a green test proves only what it checks.
 5. Commit in small, logical commits (Conventional Commits, English:
    `feat(store): …`, `fix(procs): …`, `test(...)`, `docs(...)`).
 6. Push and open a PR with `gh pr create`, using the template. Title like the card,
@@ -69,19 +68,18 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo nextest run --workspace
 cargo test --workspace --doc
 cargo deny check
+python3 -I scripts/check_docs.py
 ```
 
 Windows contributors run the same commands in PowerShell. If a test is flaky locally,
 it is a bug: fix it, do not retry until green.
 
 Documentation-only changes (`docs/` and Markdown files) also go through a pull request:
-CI sees that no code changed and skips the Rust steps, so the checks turn green in a
+CI sees that no code changed and runs only the documentation check, so it turns green in a
 minute. Nobody pushes to `main` directly, the maintainers included.
 
 ## 5. Tests
 
-- Port Go tests first (§2.3). Table-driven cases become `#[test]` functions or
-  `proptest`/`rstest`-style tables.
 - Tests must not depend on timing margins below 1 s on CI; wait for events, not sleeps.
 - `unwrap`/`expect` are fine inside `#[test]` functions. Integration test files
   (`tests/*.rs`) with helper functions start with
@@ -111,5 +109,7 @@ recommend and why. Do not guess an architectural decision. Small local choices
 
 - Every acceptance criterion of the card is met and ticked in the PR.
 - Local gate (§4) is clean; CI is green on Linux, macOS and Windows.
-- Ported Go tests are listed in the PR, with reasons for any dropped.
+- What you tried by hand is in the PR, and what you could not try is named.
+- The documents that describe what you changed say what it does now. A choice between real
+  alternatives has an entry in the decision log.
 - No `TODO` without an issue number.

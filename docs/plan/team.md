@@ -14,8 +14,8 @@
 1. Install Rust with rustup (<https://rustup.rs>). Windows: also the "Desktop development
    with C++" workload of Visual Studio Build Tools.
 2. `cargo install cargo-nextest cargo-deny --locked`
-3. Clone this repository and the Go reference next to it:
-   `git clone --branch go-reference https://github.com/ugurboz/openchef-go ../openchef-go`
+3. Clone this repository. (The Go version it was ported from is archived as
+   `ugurboz/openchef-go`, tag `go-reference`; nothing needs it any more.)
 4. Use Claude Code (or Codex/agy) in the repository root. It reads `AGENTS.md`
    automatically; do not paste the rules again.
 5. Agent CLIs for spikes and live tests: `claude`, `codex`, `agy`, logged in. A CLI you

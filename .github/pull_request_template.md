@@ -4,9 +4,9 @@ Closes #
 
 <!-- One paragraph: what this PR does and which task card it implements. -->
 
-## Ported Go tests
+## Tests
 
-<!-- List the Go tests ported (Go name → Rust name). List dropped ones with a reason. -->
+<!-- The new tests, what you tried by hand, and what you could not try. -->
 
 ## Checklist (AGENTS.md §8)
 
@@ -15,7 +15,7 @@ Closes #
 - [ ] `cargo fmt --all --check`
 - [ ] `cargo clippy --workspace --all-targets -- -D warnings`
 - [ ] `cargo nextest run --workspace` and `cargo test --workspace --doc`
-- [ ] `cargo deny check`
+- [ ] `cargo deny check` and `python3 -I scripts/check_docs.py`
 - [ ] No `unwrap`/`expect`/`panic!`/`todo!` outside tests; no new dependency without a reason below
 - [ ] Manual checks the card asks for are described below
 
