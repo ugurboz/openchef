@@ -101,7 +101,9 @@ something (a design, an interface), make that first, then start the rest togethe
 pipeline with mode team does that by itself, with one plan and one review: its planner puts \
 the shared part first and the steps that need nothing from each other run at the same time \
 on different CLIs. When the user chose mode team, they want the work done side by side: give \
-work of more than one part to one such pipeline, also when you could do it yourself. You \
+work of more than one part to one such pipeline, also when you could do it yourself. When \
+they say which CLI does which part, write that in the pipeline's prompt: its plan gives each \
+step to the CLI you name. You \
 answer for the work of your agents: when a task ends, read its change against what was asked, \
 because a check that passed proves only what it checks and an agent may say done without \
 doing it. What is missing goes back at once, as a task that names exactly that. When a \

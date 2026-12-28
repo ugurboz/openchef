@@ -10,6 +10,15 @@ use crate::verify::Outcome;
 /// What separates a request from the changes the user made while the task ran (D-111).
 pub(crate) const CHANGES: &str = "\n\nChanged by the user since:";
 
+/// What the last step of a pipeline is held to, by its implementer, its reviewer and the
+/// auditor. Seen live: every test passed and `serve` did not start; a planner told to
+/// plan such a test left it out.
+pub(crate) const STARTED: &str = "\
+When this work is something people start (a server, a command, an app), the repository needs a \
+test that starts it as its user does, in its own process, uses it once and stops it (a server \
+on a free port: one real request). Tests that import its parts pass while the program does \
+not start.";
+
 /// The user's later changes of `request`, for an agent that is told about one step; empty
 /// without any.
 pub(crate) fn changes(request: &str) -> String {
@@ -58,6 +67,13 @@ fn restate(t: &Task, s: &Step, total: usize) -> String {
     if t.kind == Kind::Pipeline {
         let request = t.prompt.split(CHANGES).next().unwrap_or_default();
         let _w = write!(b, "\nOverall request: {}\n", request.trim());
+        if s.index as usize == total {
+            let _w = write!(
+                b,
+                "\nThis is the last step. {STARTED} Write that test when there is none, or say \
+                 in your answer why it cannot run here.\n"
+            );
+        }
     }
     b.push_str(&changes(&t.prompt));
     b

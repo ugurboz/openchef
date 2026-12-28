@@ -681,7 +681,8 @@ OpenChef's built-in OS sandbox (§21.3); the worktrees are the same either way.
   (neither builds on the other, `builds_on`, and their `files` scopes do not overlap) run in
   parallel, each in its own worker worktree on `openchef/<task-id>-step-N` (D-041, D-150).
   The planner is told to plan for it, and a step whose CLI is full goes to another CLI, also
-  when Chef chose that one for the task. A merge queue integrates finished steps one at
+  when Chef chose that one for the task; only a CLI the plan names for the step (`cli`, when
+  the request says who does the part) is waited for (D-153). A merge queue integrates finished steps one at
   a time: rebase onto the integration branch → run verification → fast-forward. A rebase
   conflict sends the step back to its agent with the conflict as the next turn message.
 

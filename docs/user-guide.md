@@ -187,6 +187,10 @@ waits for the steps whose results it uses and for those that change the same fil
 box names them in its `after` line. It saves time only when the work has independent parts. In
 return more agents run at once.
 
+You can say who does which part: "the server by Codex, the page by Gemini". The plan box
+shows it in the step's `by` line. When that CLI is out of quota, another one takes the step
+and the task says so.
+
 ### 4. The result
 
 With the default `[chef] merge = "auto"`, Chef merges finished, verified work into your

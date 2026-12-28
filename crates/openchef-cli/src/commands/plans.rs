@@ -114,6 +114,9 @@ pub(crate) fn text(p: &PlanResult) -> String {
             let after: Vec<String> = s.builds_on.iter().map(u32::to_string).collect();
             let _w = writeln!(out, "     after: step {}", after.join(", "));
         }
+        if let Some(cli) = &s.cli {
+            let _w = writeln!(out, "     by: {cli}");
+        }
     }
     let open: Vec<&openchef_api::FindingWire> =
         super::tasks::latest_findings(&p.findings, 0, "council")

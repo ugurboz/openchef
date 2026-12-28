@@ -45,6 +45,7 @@ pub(crate) fn planning_step(task: &Task, now: OffsetDateTime) -> Step {
         prompt: task.prompt.clone(),
         files: Vec::new(),
         builds_on: Vec::new(),
+        cli: None,
         verify: None,
         importance: task.importance,
         status: StepStatus::Pending,
@@ -215,6 +216,7 @@ impl Run<'_> {
             self.task.mode,
             self.task.backend == openchef_core::Backend::Sandbox,
             &lessons,
+            &self.e.cfg.router.clis(),
         )
     }
 

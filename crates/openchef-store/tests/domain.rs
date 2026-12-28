@@ -101,6 +101,7 @@ fn new_run_task() -> (Task, Vec<Step>) {
         prompt: "add rate limiting".to_owned(),
         files: vec!["api/**".to_owned()],
         builds_on: Vec::new(),
+        cli: Some("codex".to_owned()),
         verify: Some("cargo test".to_owned()),
         importance: Importance::Normal,
         status: StepStatus::Pending,
@@ -204,6 +205,7 @@ async fn create_and_read_task() {
     let steps = db.steps(&created.id).await.unwrap();
     assert_eq!(steps.len(), 1);
     assert_eq!(steps[0].files, ["api/**"]);
+    assert_eq!(steps[0].cli.as_deref(), Some("codex"));
     assert_eq!(steps[0].verify.as_deref(), Some("cargo test"));
     assert_eq!(steps[0].task_id, created.id);
 }

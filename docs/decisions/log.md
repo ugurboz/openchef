@@ -3619,3 +3619,39 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   run (D-150's job again) the audit took 41 seconds and found that `serve` did not start: two
   steps written at the same time had named one function differently. Chef spent 0.21 million
   instead of 0.44. The planner now gives such a name in both steps.
+
+## D-152 — The last step of a pipeline has a test that starts the program
+*2026-12-28 · maintainer*
+
+- **Context:** in D-150's first job every test passed and `serve` did not start: the tests
+  imported its parts. Only the audit found it, and work of normal importance has no audit.
+- **Options:** (a) the planner plans such a test; (b) OpenChef starts the program itself;
+  (c) OpenChef says so to whoever writes the last step, and to its reviewer and the auditor.
+- **Challenge:** (a) alone was tried live: the planner left it out, and neither the
+  implementer nor the reviewer had been told. (b) needs to know how each kind of program is
+  started, used and stopped, which the agent that wrote it knows best.
+- **Decision:** (c), with (a) so that the plan has a place for it. The last step's text says
+  that something people start needs a test that starts it as they do, in its own process, and
+  uses it once. Without one the reviewer and the auditor report a major, unless the
+  implementer said why it cannot run here.
+- **Consequences:** one more test in such work. Nothing changes for work nobody starts, and
+  for a single task without a plan.
+
+## D-153 — A plan may name the CLI of a step
+*2026-12-28 · maintainer · amends D-092*
+
+- **Context:** "one part by Codex, the other by Gemini" was asked in a live job. Chef can
+  choose one model for a pipeline, so the names went into the steps' prompts, where the
+  router does not look: one part went to a third CLI.
+- **Options:** (a) one task for each CLI; (b) Chef moves the steps while they run; (c) the
+  plan names the CLI of a step.
+- **Challenge:** (a) loses the common plan, its joined work and its audit. (b) throws away
+  what the first agent did. (c) is a schema change, and a planner might name CLIs nobody
+  asked for.
+- **Decision:** (c): `cli` in the plan and in `steps` (migration 0030), `null` unless the goal
+  says who does the part. The planner hears which CLIs there are. For that step it takes the
+  place of Chef's pick: spent, the step goes to another CLI and the task says so; busy, the
+  step waits, in team mode too. The user's own pin still wins, and a name nobody here has
+  changes nothing.
+- **Consequences:** the plan box and `openchef plan` show it, and Chef's `edit_plan` can set
+  it. Reviews are routed as before, to another provider than the step's.

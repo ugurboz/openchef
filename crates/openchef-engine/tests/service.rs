@@ -4735,6 +4735,7 @@ async fn audit_fix_step_resumes_after_restart() {
         prompt: "Fix F1.".to_owned(),
         files: vec!["a.txt".to_owned()],
         builds_on: Vec::new(),
+        cli: None,
         verify: None,
         importance: openchef_core::Importance::High,
         status: openchef_core::StepStatus::Pending,

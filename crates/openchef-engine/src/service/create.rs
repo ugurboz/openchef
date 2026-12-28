@@ -129,6 +129,7 @@ impl Service {
             prompt,
             files: Vec::new(),
             builds_on: Vec::new(),
+            cli: None,
             verify: trimmed(req.verify.as_deref()),
             importance,
             status: StepStatus::Pending,
