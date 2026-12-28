@@ -65,7 +65,6 @@ exhausted, the task waits and resumes automatically after the earliest reset.
 - Remote/cloud execution, multi-user servers, web UI.
 - Hardware virtualization (`--vm`), egress allowlists and credential mediation: post-v1
   (§22).
-- OpenCode support (planned for v1.1; findings are already in `docs/research`).
 
 ---
 
@@ -307,9 +306,9 @@ Rules every adapter must follow:
   `thread/start.config.mcp_servers`. Codex asks before each MCP tool call
   (`mcpServer/elicitation/request`, `codex_approval_kind: "mcp_tool_call"`); the approval
   service auto-accepts it for OpenChef's own tool and evaluates any other MCP tool.
-- The app-server protocol is marked **experimental** upstream. The adapter pins the
-  protocol shapes it uses (generated with `codex app-server generate-json-schema`, stored
-  under `crates/openchef-runtime/src/codex/schema/`) and refuses to run on a mismatch.
+- The app-server protocol is marked **experimental** upstream. The adapter declares only the
+  shapes it uses (`crates/openchef-runtime/src/codex/protocol.rs`), ignores fields it does
+  not know and checks those it depends on where it reads them.
 - **Fallback transport: `codex exec --json` + `codex exec resume --json <thread_id>`**,
   one process per turn, verified in Phase 0. It has no live approvals, so it only runs in
   modes where no prompt is needed (`plan` → `--sandbox read-only`, `acceptEdits`/`auto`
@@ -339,6 +338,17 @@ Rules every adapter must follow:
   Turn end is the `session/prompt` response, after a barrier on preceding updates.
 - **Quota:** no L1 source. L2 asks the CLI itself, `agy usage --json` (§10); an agy
   without it stays unknown.
+
+### 6.5 OpenCode, Cursor and the ACP registry
+
+All of them speak ACP through the shared session in `src/acp/`.
+
+- **OpenCode (D-090)** always runs in OpenChef's sandbox, and every tool asks.
+- **Cursor (D-091, D-107)** is confined like OpenCode. Two programs carry that name: Grok
+  Build asks before edits; the date builds never do, so they are never Chef.
+- **Every other ACP agent on the machine (D-095, D-102)** is found through the official ACP
+  registry. It asks for permissions in its `default` mode; one without such a mode runs only
+  confined.
 
 ---
 
@@ -1015,7 +1025,6 @@ missing or foreign token is refused (`-32004`).
   `settings.toml` (permissions, as in §9), project-level `.openchef/settings.toml`.
 - `openchef init` detects installed CLIs (`claude`, `codex`, `agy`), their versions and
   login state, asks which plan each account has, and writes pools and agents accordingly.
-  Example profiles live in `docs/examples/`.
 
 ```toml
 [pools.claude-max]
@@ -1089,7 +1098,8 @@ crates/
   openchef-permissions/     rule parser, shell parsing, evaluator, risk classes
   openchef-sandbox/         OS sandbox: Seatbelt, Landlock+seccomp, Windows tokens (unsafe ok)
   openchef-runtime/         Runtime/Session contract, events, linerpc, rawlog, turn queue
-    src/claude/ src/codex/ src/acp/ src/agy/   adapters (acp: the shared ACP session)
+    src/claude/ src/codex/ src/agy/ src/opencode/ src/cursor/ src/generic/   adapters
+    src/acp/                the ACP session the last four share
   openchef-fake/            scriptable in-process fake runtime used by tests (a library)
   openchef-gitws/           worktrees, commits, patches, merge queue
   openchef-quota/           sources (L1/L2/L3), normalization, health, admission, probes
@@ -1176,9 +1186,6 @@ Spikes for the Rust rewrite (R1), each with a findings note in `docs/research/`:
 - **Live tests** against real CLIs run only with `OPENCHEF_LIVE=1`, never in CI, and use
   the cheapest models.
 - **CI matrix:** macOS, Linux, Windows on every pull request.
-- **Ported tests first:** a crate ported from the Go reference brings the Go package's
-  tests over first (same names in `snake_case`, same cases), then the code that makes
-  them pass. A Go test that is dropped needs a reason in the PR.
 - **Stress:** timing-sensitive crates (`procs`, `store`, `runtime`, `engine`, `daemon`,
   `sandbox`) are run 50 times per OS on pull requests that touch them; a flake is a bug.
   The Go history shows these runs catch races and timing bugs that single runs miss.
@@ -1381,7 +1388,6 @@ Planned, not promised; each needs a spike and an amendment before work starts.
 - **Egress control and credential mediation:** a host-side proxy that allowlists
   destinations and keeps real credentials out of the confined environment. Depends on
   each CLI accepting a proxy or base-URL override without breaking its login.
-- **OpenCode runtime** (findings already in `docs/research`).
 - **Graphical clients:** a Tauri desktop app or a local web view as daemon API clients.
   Includes a menu-bar / tray progress icon: the TUI's progress tree (one leaf per agent
   session, growing with the pipeline's phases) outside the terminal.
