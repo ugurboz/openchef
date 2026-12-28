@@ -310,13 +310,13 @@ impl Rig {
     }
 }
 
-/// D-046: a step boundary sends one digest; Chef's answer is its note; no turn
-/// follows while nothing runs.
+/// D-046: a trigger sends one digest; Chef's answer is its note; no turn follows while
+/// nothing runs.
 #[tokio::test(flavor = "multi_thread")]
-async fn step_boundary_digest_and_quiet_when_idle() {
+async fn a_trigger_sends_one_digest_and_quiet_when_idle() {
     let r = rig(settings(1, 60));
     r.fake.push([Turn::completed("all fine")]);
-    r.publish(EventKind::StepStarted, None);
+    r.publish(EventKind::Stagnated, None);
     let s = r
         .until("one turn", |s| s.turns == 1 && s.state == "idle")
         .await;
@@ -324,9 +324,25 @@ async fn step_boundary_digest_and_quiet_when_idle() {
     assert_eq!(s.agent.unwrap().name, "chef");
     let sent = r.fake.turns();
     assert!(sent[0].starts_with(super::SYSTEM), "the role comes first");
-    assert!(sent[0].contains("step 1 started"), "{}", sent[0]);
+    assert!(sent[0].contains("step 1 stagnated"), "{}", sent[0]);
     tokio::time::sleep(Duration::from_secs(3)).await;
     assert_eq!(r.chef.status().await.turns, 1, "no heartbeat while idle");
+    r.chef.stop().await;
+}
+
+/// A step that begins or ends asks nothing of Chef, and every turn reads its whole session
+/// again: 32 of 37 such turns did nothing (2026-12-27). The heartbeat still looks.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_step_boundary_alone_wakes_nobody() {
+    let r = rig(settings(60, 60));
+    r.fake.push([Turn::completed("looked")]);
+    r.publish(EventKind::StepStarted, None);
+    r.publish(EventKind::StepFinished, None);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let s = r.chef.status().await;
+    assert_eq!((s.turns, s.state.as_str()), (0, "idle"));
+    r.publish(EventKind::Stagnated, None);
+    r.until("the breaker", |s| s.turns == 1).await;
     r.chef.stop().await;
 }
 
@@ -598,7 +614,7 @@ async fn a_request_reaches_the_turn_under_way() {
         },
     )];
     r.fake.push([work, Turn::completed("not needed")]);
-    r.publish(EventKind::StepStarted, None);
+    r.publish(EventKind::Stagnated, None);
     r.until("Chef edits", |s| {
         s.doing.as_deref() == Some("editing style.css")
     })
@@ -721,7 +737,7 @@ async fn an_outcome_told_in_the_running_turn_is_not_told_twice() {
     r.chef.said(said).await;
     r.until("first turn", |s| s.turns == 1 && s.state == "idle")
         .await;
-    r.publish(EventKind::StepStarted, None);
+    r.publish(EventKind::Stagnated, None);
     r.until("second turn runs", |s| s.state == "thinking").await;
     let mut ev = Event::new(
         &r.task,
@@ -1264,7 +1280,7 @@ async fn a_new_home_is_told_as_a_takeover() {
     };
     ask("one", 1).await;
     // A step down the ladder, then another agent is home.
-    *r.room.lock().unwrap() = (Health::Green, 0.10);
+    *r.room.lock().unwrap() = (Health::Green, 0.05);
     ask("two", 2).await;
     *r.room.lock().unwrap() = (Health::Green, 0.72);
     *r.agent.lock().unwrap() = chef_agent("gem", "google");
@@ -1292,47 +1308,57 @@ async fn a_new_home_is_told_as_a_takeover() {
     r.chef.stop().await;
 }
 
-/// D-063: down the ladder Chef thinks one level lower, then moves to a cheaper
-/// model of its pool; when the pool recovers it is back home and says so.
+/// On a pool that is low already Chef opens on the cheaper model at once: seen live, it
+/// opened its strongest one and paid for a second session two minutes later.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_session_opens_on_the_ladder() {
+    let r = rig(settings(600, 600));
+    *r.room.lock().unwrap() = (Health::Green, 0.05);
+    r.fake
+        .push([Turn::completed("one"), Turn::completed("two")]);
+    for turn in [1, 2] {
+        r.chef.said(said(41, 4, "/p", "go on")).await;
+        let s = r
+            .until("a turn", |s| s.turns == turn && s.state == "idle")
+            .await;
+        assert_eq!(s.agent.unwrap().name, "cheap");
+    }
+    assert_eq!(r.specs.lock().unwrap().len(), 1);
+    let moves = r.moves.lock().unwrap().clone();
+    let step = (ChefMoveKind::LadderStep, "chef".into(), "cheap".into());
+    assert_eq!(moves, [step], "the reports show it once");
+    r.chef.stop().await;
+}
+
+/// D-063, D-149: down the ladder Chef thinks one level lower from its next session on,
+/// then moves to a cheaper model of its pool; when the pool recovers it is back home and
+/// says so.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_ladder_lowers_effort_then_model_and_comes_back() {
     let r = rig(settings(600, 600));
     r.fake
         .push((0..12).map(|i| Turn::completed(format!("t{i}"))));
-    let say = |text: &str| crate::chat::Said {
-        id: 41,
-        conversation: 4,
-        folder: "/p".into(),
-        text: text.into(),
-        choices: crate::chat::Choices::default(),
-        name: None,
+    let agent_after = async |conversation: i64, turns: u32| {
+        r.chef.said(said(41, conversation, "/p", "go on")).await;
+        let what = format!("turn {turns}");
+        let s = r.until(&what, |s| s.turns >= turns && s.state == "idle");
+        let agent = s.await.agent.unwrap();
+        (agent.name, agent.effort)
     };
-    let agent_after = async |text: &str, turns: u32| {
-        r.chef.said(say(text)).await;
-        r.until(text, |s| s.turns >= turns && s.state == "idle")
-            .await
-            .agent
-            .unwrap()
-    };
-    let home = agent_after("one", 1).await;
-    assert_eq!(
-        (home.name.as_str(), home.effort),
-        ("chef", Some(Effort::Medium))
-    );
+    let home = ("chef".to_owned(), Some(Effort::Medium));
+    let low = ("chef".to_owned(), Some(Effort::Low));
+    assert_eq!(agent_after(4, 1).await, home);
     *r.room.lock().unwrap() = (Health::Green, 0.10);
-    let low = agent_after("two", 2).await;
-    assert_eq!((low.name.as_str(), low.effort), ("chef", Some(Effort::Low)));
+    assert_eq!(agent_after(4, 2).await, home, "not worth a new session");
+    assert_eq!(r.specs.lock().unwrap().len(), 1);
+    assert_eq!(agent_after(5, 3).await, low, "a session that opens anyway");
     *r.room.lock().unwrap() = (Health::Green, 0.05);
-    let cheap = agent_after("three", 3).await;
-    assert_eq!(cheap.name, "cheap");
+    assert_eq!(agent_after(5, 4).await.0, "cheap");
     *r.room.lock().unwrap() = (Health::Green, 0.9);
-    let back = agent_after("four", 4).await;
-    assert_eq!(
-        (back.name.as_str(), back.effort),
-        ("chef", Some(Effort::Medium))
-    );
+    assert_eq!(agent_after(5, 5).await, home);
     let told = r.told.lock().unwrap().clone();
-    assert_eq!(told, [(4, "chef is back as Chef.".to_owned())]);
+    let back = "chef is back as Chef.".to_owned();
+    assert_eq!(told, [(4, back.clone()), (5, back)]);
     // #167: each step down and the way back are recorded for the reports.
     let kinds: Vec<(ChefMoveKind, String)> = r
         .moves
@@ -1478,7 +1504,7 @@ async fn a_user_message_starts_a_turn_and_comes_first() {
     let r = rig(settings(60, 60));
     r.fake
         .push([Turn::completed("on it"), Turn::completed("and that")]);
-    r.publish(EventKind::StepStarted, None);
+    r.publish(EventKind::Stagnated, None);
     r.chef
         .said(crate::chat::Said {
             id: 41,
@@ -1527,10 +1553,10 @@ async fn rotation_carries_the_summary() {
         Turn::completed("SUMMARY: task x loops on tests"),
         Turn::completed("fresh"),
     ]);
-    r.publish(EventKind::StepStarted, None);
+    r.publish(EventKind::Stagnated, None);
     r.until("rotated", |s| s.rotations == 1 && s.state == "idle")
         .await;
-    r.publish(EventKind::StepFinished, None);
+    r.publish(EventKind::Stagnated, None);
     let s = r
         .until("next turn", |s| s.turns == 2 && s.state == "idle")
         .await;
@@ -1551,7 +1577,7 @@ async fn chef_reports_its_pool() {
     let r = rig(settings(60, 60));
     r.fake.push([Turn::completed("ok")]);
     assert!(r.pools.lock().unwrap().is_empty(), "no session, no reserve");
-    r.publish(EventKind::StepStarted, None);
+    r.publish(EventKind::Stagnated, None);
     r.until("one turn", |s| s.turns == 1).await;
     assert_eq!(*r.pools.lock().unwrap(), [Some("claude-max".to_owned())]);
     r.chef.stop().await;
@@ -1618,13 +1644,13 @@ async fn chef_returns_home_with_its_summary() {
         Turn::completed("SUMMARY: task x waits for its review"),
         Turn::completed("home again"),
     ]);
-    r.publish(EventKind::StepStarted, None);
+    r.publish(EventKind::Stagnated, None);
     r.until("on the way", |s| s.turns == 1 && s.state == "idle")
         .await;
 
     *r.agent.lock().unwrap() = chef_agent("home", "claude-max");
     *r.room.lock().unwrap() = (Health::Green, 0.10);
-    r.publish(EventKind::StepFinished, None);
+    r.publish(EventKind::Stagnated, None);
     let s = r
         .until("stays away", |s| s.turns == 2 && s.state == "idle")
         .await;
@@ -1635,7 +1661,7 @@ async fn chef_returns_home_with_its_summary() {
     );
 
     *r.room.lock().unwrap() = (Health::Green, 0.9);
-    r.publish(EventKind::StepStarted, None);
+    r.publish(EventKind::Stagnated, None);
     let s = r.until("home", |s| s.turns == 3 && s.state == "idle").await;
     assert_eq!(s.agent.unwrap().name, "home");
     assert_eq!(s.note.as_deref(), Some("home again"));
@@ -1673,21 +1699,21 @@ async fn a_recheck_moves_chef_at_its_next_turn() {
         Turn::completed("SUMMARY: nothing waits"),
         Turn::completed("on codex now"),
     ]);
-    for (turns, kind) in [(1, EventKind::StepStarted), (2, EventKind::StepFinished)] {
-        r.publish(kind, None);
+    for turns in [1, 2] {
+        r.publish(EventKind::Stagnated, None);
         r.until("on chef", |s| s.turns == turns && s.state == "idle")
             .await;
     }
 
     *r.agent.lock().unwrap() = chef_agent("gpt", "chatgpt");
-    r.publish(EventKind::StepStarted, None);
+    r.publish(EventKind::Stagnated, None);
     let s = r
         .until("third", |s| s.turns == 3 && s.state == "idle")
         .await;
     assert_eq!(s.agent.unwrap().name, "chef", "no check before the hour");
 
     r.chef.recheck().await;
-    r.publish(EventKind::StepFinished, None);
+    r.publish(EventKind::Stagnated, None);
     let s = r
         .until("moved", |s| s.turns == 4 && s.state == "idle")
         .await;
@@ -2462,20 +2488,20 @@ async fn an_overrule_reaches_chefs_next_digest() {
         .unwrap(),
     );
     ChefTap(r.chef.clone()).publish(ev);
-    r.publish(EventKind::StepStarted, None);
+    r.publish(EventKind::Stagnated, None);
     r.until("one turn", |s| s.turns == 1 && s.state == "idle")
         .await;
     let whys = r.whys.lock().unwrap().clone();
     assert_eq!(
         whys[0],
         [
-            format!("task {} step 1 started", r.task),
+            format!("breaker: task {} step 1 stagnated", r.task),
             format!(
                 "the user overruled your allow of request 9: task {} rm -rf build",
                 r.task
             ),
         ],
-        "one digest, the overrule with the step: {whys:?}"
+        "one digest, the overrule with the breaker: {whys:?}"
     );
     r.chef.stop().await;
 }

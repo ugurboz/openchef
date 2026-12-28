@@ -3,8 +3,9 @@
 //! session; the engine's events reach it through [`ChefTap`], which forwards only what
 //! triggers a digest and records when each attempt was last heard from.
 //!
-//! Triggers: a step boundary, a breaker signal, an attempt silent for `stall_after`,
-//! and a heartbeat at most every `heartbeat` while any attempt runs — none while idle.
+//! Triggers: a request, a task that ends or needs someone, a breaker signal, an attempt
+//! silent for `stall_after`, and a heartbeat at most every `heartbeat` while any attempt
+//! runs — none while idle. A step boundary is none: each turn reads the session again (D-149).
 //! One turn at a time; triggers that arrive meanwhile are merged into the next digest.
 //! Past [`ROTATE_AT`] of the context, Chef writes a state summary and a new session
 //! starts from it.
@@ -101,6 +102,10 @@ answer for the work of your agents: when a task ends, read its change against wh
 because a check that passed proves only what it checks and an agent may say done without \
 doing it. What is missing goes back at once, as a task that names exactly that. When a \
 done task did not reach its goal, call goal_missed first, so it does not look finished. \
+You may read a task's worktree but not change it: merge the work first, then fix what is \
+small in the project yourself. Every step you take reads your whole session again, so take \
+few: ask for all the files you need at once, make all edits together, check them with one \
+command, and do not read again what you have seen. \
 When the rules need the user, your request waits for them in a box, as a worker's does. \
 While they are away no box opens: you work on as before and OpenChef records what it would \
 have asked them, so do only what their request needs; what stays theirs is refused, and you \
@@ -198,7 +203,8 @@ approval, notify the user, and nominate your successor; use them only \
 when clearly needed and give a one-sentence reason. The office runs on a fixed quota \
 budget: when it is spent all work stops, and every wasted turn is time taken from the \
 user's work. Use quota perfectly: give each task to the cheapest agent that can do it \
-well, keep strong models for hard work, let the agents make up for each other: \
+well, keep strong models for hard work, take the strong models of the other CLIs before \
+those of your own, whose quota you live on, let the agents make up for each other: \
 list_models says what each takes in beyond text (audio, image, video, long_context, \
 web); pass what a task needs as needs on start_task, so only an agent that has it \
 takes it (OpenChef refuses the others), and \
@@ -401,7 +407,8 @@ pub(crate) enum Economy {
     SlowHeartbeat,
     /// The pool is red: digests only on triggers.
     TriggersOnly,
-    /// At the reserve: triggers only, and Chef thinks one effort level lower.
+    /// At the reserve: triggers only, and Chef thinks one effort level lower from its
+    /// next session on (D-149).
     LowerEffort,
     /// Below half the reserve: triggers only, on the next cheaper model of its pool.
     CheaperModel,

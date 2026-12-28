@@ -1681,7 +1681,7 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   R7.O3b.
 
 ## D-063 — Chef's economy ladder, steps 3 and 4, and coming back home
-*2026-12-04 · lead decision (R7.O3b; #107 C1b)*
+*2026-12-04 · lead decision (R7.O3b; #107 C1b) · amended by D-149*
 
 - **Context:** R7.C1b gave the ladder two steps (slow heartbeat, triggers only). Chef
   should also spend less per turn before its pool runs out, and return to its own model
@@ -3549,3 +3549,26 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
 - **Consequences:** an update brings the track record and the answers of the last 90 days at
   once; lessons begin with the next finished task. Words, not meaning, find a lesson: a goal
   in another language than its lessons finds few. Recall by meaning is phase 2.
+
+## D-149 — Chef is woken only when there is something to decide
+*2026-12-28 · maintainer · amends D-046, D-063*
+
+- **Context:** the same large job cost more of the Claude quota through OpenChef than plain
+  Claude Code (about 1.20 against 0.86 million weighted tokens), also when other CLIs wrote
+  all the code. Chef itself was the cost: each turn reads its whole session again (52,000 to
+  140,000 tokens). Over four live jobs 37 turns began because a step had started or
+  finished, and 32 of them did nothing. On a pool that was already low, Chef opened its
+  strongest model and moved to the cheaper one two minutes later, twice in one job; in
+  another it wrote a summary and opened a new session only to think one level lower.
+- **Options:** (a) step boundaries wake nobody; (b) one digest per finished step; (c) a
+  cheaper model for the small turns, in a session of its own.
+- **Challenge:** two of the five useful turns sent the implementer something that mattered.
+  But the heartbeat looks at running work anyway, and Chef reads the whole change before it
+  merges. (b) keeps most of the cost. (c) decides without what the conversation said, and
+  is a second Chef to keep in step.
+- **Decision:** (a). A session opens on the ladder's agent for the pool as it is then. A
+  lower effort alone never replaces an open session; the next one that opens anyway takes
+  it. Chef takes the strong models of other CLIs before those of its own, and is told that
+  each step costs its whole session. The same job then cost 0.68 million (the first run).
+- **Consequences:** Chef sees a step's result at the next heartbeat (5 minutes, 15 on a
+  yellow pool) or at the end of the task, not at once.
