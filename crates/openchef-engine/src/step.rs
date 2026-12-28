@@ -116,20 +116,13 @@ impl Run<'_> {
             let agent = match (&carry, named) {
                 (Some(c), _) => c.agent.clone(),
                 (None, Some(a)) => a,
-                (None, None) => {
-                    match self
-                        .e
-                        .cfg
-                        .router
-                        .route(&self.task, &self.steps[i], &progress.exclude)
-                    {
-                        Ok(a) => a,
-                        Err(no) => {
-                            self.no_agent(no, earliest_reset).await?;
-                            return Ok(false);
-                        }
+                (None, None) => match self.routed(i, &progress.exclude) {
+                    Ok(a) => a,
+                    Err(no) => {
+                        self.no_agent(no, earliest_reset).await?;
+                        return Ok(false);
                     }
-                }
+                },
             };
             let end = self
                 .attempt(i, &agent, kind, &msg, &mut progress, carry.take())
@@ -173,6 +166,20 @@ impl Run<'_> {
                 }
             }
         }
+    }
+
+    /// The agent for step `i`. The task says so when Chef's pick cannot take it (D-108);
+    /// with a pool in `exclude` it said why that agent stopped already.
+    fn routed(&self, i: usize, exclude: &[String]) -> Result<Agent, NoAgent> {
+        let (router, step) = (&self.e.cfg.router, &self.steps[i]);
+        let agent = router.route(&self.task, step, exclude)?;
+        if exclude.is_empty()
+            && let Some((_, why)) = router.stands_in(&self.task, step)
+        {
+            let runs = agent.runs();
+            self.notice(step.index, None, format!("{runs} takes this step: {why}"));
+        }
+        Ok(agent)
     }
 
     /// The next agent's turn after `from` ran out of quota on `pool`, told so.

@@ -2832,6 +2832,9 @@ where they name Go packages or types, read the matching crate (`internal/<x>` â†
     loops hands planning to another CLI as one out of quota does, and Chef's `reassign`
     moves a silent planner at once. Found live: a planner stopped mid-answer, Chef saw
     it after three minutes and its `reassign` was refused.
+  - (2026-12-28) A pick that cannot run from the start is said too: `start_task` answers
+    who does the work instead and why, and the task's log has it. Found live: Chef told
+    the user that Haiku does it while OpenCode did, as Claude's window was nearly used up.
 - **Cost:** a user who names a model in words only (not with the pin) can see the work
   finish on another one when theirs runs out; the failover is shown and reported.
 

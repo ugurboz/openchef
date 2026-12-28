@@ -947,6 +947,14 @@ impl Service {
             .map_err(|e| Error::Invalid(e.reason))
     }
 
+    /// Who does `task`'s work now in place of the agent or model Chef chose for it, and
+    /// why (D-108); `None` when the pick holds.
+    #[must_use]
+    pub fn stands_in(&self, task: &Task) -> Option<(crate::router::Agent, String)> {
+        let step = crate::planning::planning_step(task, self.inner.now());
+        self.inner.engine.cfg.router.stands_in(task, &step)
+    }
+
     /// Chef read a done task's result and its goal was not reached (D-137): the task says
     /// so beside its status, with why.
     ///

@@ -1980,6 +1980,11 @@ struct Desk {
 
 impl Desk {
     async fn open() -> Self {
+        Self::open_with(|_| {}).await
+    }
+
+    /// [`Desk::open`] with the service's parts changed by `adjust`.
+    async fn open_with(adjust: impl FnOnce(&mut openchef_engine::service::Deps)) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let folder = dir.path().join("work");
         std::fs::create_dir_all(&folder).unwrap();
@@ -1987,6 +1992,7 @@ impl Desk {
         let (s, fake) = service_with(dir.path(), |deps| {
             let store = deps.engine.store.clone();
             memory = Some(crate::memory::tests::memory(store));
+            adjust(deps);
         })
         .await;
         fake.push([Turn {
@@ -3022,6 +3028,75 @@ async fn chef_gives_a_run_the_command_that_checks_it() {
         );
     }
     d.close().await;
+}
+
+/// A router whose agent stands in for whatever Chef picked.
+struct StandsIn(Agent);
+
+impl openchef_engine::Router for StandsIn {
+    fn route(
+        &self,
+        _: &openchef_core::Task,
+        _: &openchef_core::Step,
+        _: &[String],
+    ) -> Result<Agent, openchef_engine::NoAgent> {
+        Ok(self.0.clone())
+    }
+
+    fn agent_named(&self, name: &str) -> Option<Agent> {
+        (self.0.name == name).then(|| self.0.clone())
+    }
+
+    fn stands_in(
+        &self,
+        task: &openchef_core::Task,
+        _: &openchef_core::Step,
+    ) -> Option<(Agent, String)> {
+        let why = "no agent for the step (haiku: kept for Chef)".to_owned();
+        task.chef_pick.then(|| (self.0.clone(), why))
+    }
+}
+
+/// Live: Chef told the user that Haiku does the work. The router had given it to
+/// `OpenCode`, since Claude's window was nearly used up, and nobody said so (D-108).
+#[tokio::test(flavor = "multi_thread")]
+async fn who_stands_in_for_chefs_pick_is_said() {
+    use serde_json::json;
+    let d = Desk::open_with(|deps| {
+        let opus = deps.engine.router.agent_named("opus").unwrap();
+        deps.engine.router = Arc::new(StandsIn(opus));
+    })
+    .await;
+    let dir = d.dir.path().join("a");
+    std::fs::create_dir_all(&dir).unwrap();
+    let (conv, _) = send_choosing(
+        &d,
+        json!({"dir": dir.display().to_string(), "text": "fix it"}),
+    )
+    .await;
+    let args = json!({"conversation": conv, "prompt": "fix it", "kind": "run", "agent": "gpt",
+                      "reason": "small"});
+    let started = d.hands.act("start_task", args).await;
+    let why = "no agent for the step (haiku: kept for Chef)";
+    assert!(
+        started
+            .text
+            .contains(&format!("claude does it, not your pick: {why}")),
+        "{started:?}"
+    );
+    let log = d
+        .dir
+        .path()
+        .join("events")
+        .join(started_id(&started.text).as_str());
+    let said = format!("claude takes this step: {why}");
+    for _ in 0..500 {
+        if std::fs::read_to_string(log.join("events.jsonl")).is_ok_and(|l| l.contains(&said)) {
+            return d.close().await;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("the task's log does not say who stands in");
 }
 
 /// #147: a message without choices leaves the work to Chef as before and forgets
