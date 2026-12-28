@@ -16,8 +16,6 @@ pub(super) fn triggers(ev: &Event) -> bool {
     match ev.kind {
         EventKind::AttemptStarted
         | EventKind::AttemptEnded
-        | EventKind::StepStarted
-        | EventKind::StepFinished
         | EventKind::Stagnated
         // Requests and decisions: Chef decides its own (D-046) and tells the user
         // about theirs (#172).
@@ -30,7 +28,11 @@ pub(super) fn triggers(ev: &Event) -> bool {
         EventKind::TaskStatus => wakes(ev) || ends(ev),
         // A CLI ran another model than Chef chose (D-097, #497 c).
         EventKind::Notice => model_swap(ev).is_some(),
-        EventKind::VerifyStarted
+        // A step that begins or ends asks nothing of Chef, and a turn reads its whole
+        // session again: the heartbeat looks, and the task's end wakes it (D-149).
+        EventKind::StepStarted
+        | EventKind::StepFinished
+        | EventKind::VerifyStarted
         | EventKind::VerifyFinished
         | EventKind::ReviewStarted
         | EventKind::ReviewFinished
@@ -410,14 +412,6 @@ impl Actor {
                     self.stalled.remove(&a);
                 }
             }
-            EventKind::StepStarted | EventKind::StepFinished => {
-                let what = if ev.kind == EventKind::StepStarted {
-                    "started"
-                } else {
-                    "finished"
-                };
-                self.want(format!("{place} {what}"));
-            }
             EventKind::Stagnated => {
                 let why = ev.message.clone().unwrap_or_default();
                 self.want(
@@ -473,6 +467,8 @@ impl Actor {
             }
             EventKind::Notice => self.noticed(ev),
             EventKind::TaskStatus
+            | EventKind::StepStarted
+            | EventKind::StepFinished
             | EventKind::VerifyStarted
             | EventKind::VerifyFinished
             | EventKind::ReviewStarted
@@ -661,7 +657,7 @@ impl Actor {
                 }
                 None => Session::Open(s),
             },
-            (None, None) => match self.kitchen.agent().and_then(|a| self.opener(a)) {
+            (None, None) => match self.on_the_ladder().and_then(|a| self.opener(a)) {
                 Ok((agent, open)) => {
                     self.switch(agent);
                     Session::New(open)
@@ -937,6 +933,21 @@ impl Actor {
         }
     }
 
+    /// The agent a new session opens on: Chef's home agent on the ladder's step now, so a
+    /// low pool does not pay for a session of the strongest model first (D-149).
+    fn on_the_ladder(&mut self) -> Result<Agent, String> {
+        let home = self.kitchen.agent()?;
+        let agent = self.desired(&home);
+        if agent != home && self.agent.as_ref() != Some(&agent) {
+            let (_, free) = self.kitchen.room(&home.pool);
+            let why = format!("{} has {:.0} % left", home.pool, free * 100.0);
+            self.kitchen
+                .moved(ChefMoveKind::LadderStep, &home, &agent, &why);
+            self.left.get_or_insert(home.name);
+        }
+        Ok(agent)
+    }
+
     /// The agent Chef should move to before this turn, checked at most every
     /// `recheck`: the router's pick for Chef now when it differs from the session's
     /// agent and its pool is above the reserve (R7.C1b). After a quota switch this is
@@ -952,7 +963,10 @@ impl Actor {
         self.rechecked = Some(now);
         let home = self.kitchen.agent().ok()?;
         let agent = self.desired(&home);
-        if self.agent.as_ref() == Some(&agent) {
+        // Thinking less is not worth a new session, which reads everything anew: the next
+        // one that opens anyway does (D-149).
+        let only_effort = self.agent.as_ref() == Some(&home) && agent.model == home.model;
+        if self.agent.as_ref() == Some(&agent) || only_effort {
             return None;
         }
         let same_pool = self.agent.as_ref().is_some_and(|a| a.pool == agent.pool);
