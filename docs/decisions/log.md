@@ -267,7 +267,10 @@ where they name Go packages or types, read the matching crate (`internal/<x>` â†
   failure ends the turn as `protocol`. Usage counts both prompts. The final answer is
   the agent text after the last tool call. `linerpc.Peer.Barrier` makes the adapter wait
   until every update read before the response was routed, so no chunk is lost or
-  credited to the next turn.
+  credited to the next turn. (2026-12-28) Two repair prompts, not one: agy ends a turn
+  whose command was refused with no answer, which used the one up, and the plan that
+  came next was lost for one quote. The prompt quotes the words before the mistake, and
+  a backslash JSON has no escape for is a plain one.
 - **Challenge (self-review):** a new dependency for one runtime. It is small, has no
   transitive network or cgo use, and the engine can reuse it to double-check native
   schema output.

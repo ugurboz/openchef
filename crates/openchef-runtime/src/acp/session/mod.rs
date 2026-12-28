@@ -38,6 +38,11 @@ const CODE_INVALID_PARAMS: i64 = -32602;
 /// How often one turn goes on after a refusal ended it, before it fails.
 const MAX_RESUMES_AFTER_REFUSAL: u32 = 5;
 
+/// How often one turn is asked again for an answer that satisfies its schema. Not once:
+/// agy ends a turn whose command was refused with no answer at all, and that one is not
+/// yet a try at the JSON.
+const MAX_REPAIRS: u32 = 2;
+
 /// The prompt that continues a turn a refusal ended.
 fn after_refusal(reason: &str) -> String {
     let reason = if reason.trim().is_empty() {
@@ -153,7 +158,8 @@ pub(crate) struct TurnState {
     cost_base: f64,
     usage: Usage,
     schema: Option<Schema>,
-    repaired: bool,
+    /// How often it was asked again for an answer that satisfies `schema`.
+    repairs: u32,
     interrupting: bool,
     /// Cancelled on interrupt and at the end: pending approvals answer "cancelled".
     perms: CancellationToken,

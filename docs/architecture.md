@@ -335,7 +335,7 @@ Rules every adapter must follow:
   outside reads); anything else escapes with `BypassSandbox` and reaches
   `session/request_permission`, answered by option `kind`. File edits always ask.
 - **Structured output (D-017):** schema appended to the prompt, the answer extracted and
-  validated, one repair prompt; the final answer is the text after the last tool call.
+  validated, at most two repair prompts; the final answer is the text after the last tool call.
   Turn end is the `session/prompt` response, after a barrier on preceding updates.
 - **Quota:** no L1 source. L2 asks the CLI itself, `agy usage --json` (§10); an agy
   without it stays unknown.

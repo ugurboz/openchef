@@ -555,6 +555,38 @@ async fn a_stopped_turn_asks_for_no_repair() {
     }
 }
 
+/// Seen live with agy, twice: a refused command ended the turn with no answer, and the plan
+/// that came when it was asked again had one quote too many. It is asked once more.
+#[tokio::test]
+async fn an_answer_is_repaired_after_an_empty_one() {
+    let mut actor = opencode();
+    let generation = actor.attach_detached();
+    let schema = crate::schema::Schema::compile(&serde_json::json!({
+        "type": "object", "required": ["ok"]
+    }))
+    .unwrap();
+    let mut rx = actor.open_turn(generation, Some(schema));
+    let turn = actor.turn_id().unwrap();
+    for answer in ["", r#"{"ok": "a "b""}"#, r#"{"ok": 1}"#] {
+        assert_eq!(actor.turn_id(), Some(turn), "ended before {answer:?}");
+        actor.on_update(
+            generation,
+            &serde_json::json!({"sessionId": "ses", "update": {
+                "sessionUpdate": "agent_message_chunk",
+                "content": {"type": "text", "text": answer}}}),
+        );
+        let done: PromptResult =
+            serde_json::from_value(serde_json::json!({"stopReason": "end_turn"})).unwrap();
+        actor.prompt_done(turn, Prompted::Answered(done));
+    }
+    match terminal(&collect(&mut rx).await) {
+        EventBody::TurnCompleted(r) => {
+            assert_eq!(r.structured, Some(serde_json::json!({"ok": 1})));
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
 /// A long session keeps no process that ended, only the one in use.
 #[tokio::test]
 async fn ended_processes_are_forgotten() {

@@ -76,13 +76,22 @@ pub fn extract(text: &str) -> Result<Value, String> {
     for s in [whole, last_fence(t), object, array].into_iter().flatten() {
         match parse(s) {
             Ok(v) => return Ok(v),
-            Err(e) => problem = problem.or(Some(e)),
+            Err(e) => problem = problem.or_else(|| Some(broken(s, &e))),
         }
     }
-    Err(problem.map_or_else(
-        || "answer contains no JSON value".to_owned(),
-        |e| format!("answer is not valid JSON: {e}"),
-    ))
+    Err(problem.unwrap_or_else(|| "answer contains no JSON value".to_owned()))
+}
+
+/// What is wrong with `s`, with the words before it: a model cannot count columns.
+fn broken(s: &str, e: &serde_json::Error) -> String {
+    let line = s.lines().nth(e.line().saturating_sub(1)).unwrap_or("");
+    let read: Vec<char> = line
+        .char_indices()
+        .take_while(|(i, _)| *i < e.column())
+        .map(|(_, c)| c)
+        .collect();
+    let last: String = read[read.len().saturating_sub(60)..].iter().collect();
+    format!("answer is not valid JSON: {e}, right after `{last}`")
 }
 
 /// `s` as JSON. A backslash before a character JSON has no escape for (`\d`, `` \` ``)
@@ -210,10 +219,12 @@ mod tests {
             let none = Err("answer contains no JSON value".to_owned());
             assert_eq!(extract(input), none, "{input:?}");
         }
-        // The agent is asked again: it hears what is wrong with the JSON it did send.
-        let broken = extract(r#"{"steps":["a" "b"]}"#).unwrap_err();
+        // The agent is asked again: it hears what is wrong with the JSON it did send, and
+        // where in its own words, as it cannot count columns.
+        let broken = extract(r#"{"prompt":"İndir: filename="a.json" ile"}"#).unwrap_err();
         assert!(
-            broken.starts_with("answer is not valid JSON: ") && broken.contains("column 15"),
+            broken.starts_with("answer is not valid JSON: ")
+                && broken.ends_with(r#", right after `{"prompt":"İndir: filename="a`"#),
             "{broken}"
         );
     }
