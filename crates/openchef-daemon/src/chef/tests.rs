@@ -1873,6 +1873,7 @@ async fn task_status_shows_what_the_agent_said() {
         finder: None,
         copies: None,
         memory: None,
+        failures: crate::clis::Failures::default(),
     };
     let out = hands
         .act(
@@ -2016,6 +2017,7 @@ impl Desk {
                 None,
             ))),
             memory,
+            failures: crate::clis::Failures::default(),
         };
         Self {
             dir,
@@ -4671,6 +4673,7 @@ fn the_role_is_a_full_agent_whose_subagents_are_the_other_clis() {
 #[tokio::test(flavor = "multi_thread")]
 async fn chef_picks_a_current_model_for_a_task() {
     use openchef_config::Runtime;
+    use openchef_runtime::FailureKind;
     use serde_json::json;
     let mut d = Desk::open().await;
     let cfg = openchef_config::default_config(
@@ -4698,6 +4701,28 @@ async fn chef_picks_a_current_model_for_a_task() {
             && listed.text.contains("- gpt-6-luna: "),
         "{listed:?}"
     );
+    // What the account refused is said too: Chef chose it again for every new task.
+    assert!(!listed.text.contains("Refused by"), "{listed:?}");
+    let now = time::OffsetDateTime::now_utc();
+    for (cli, model, kind) in [
+        ("codex", Some("gpt-6-luna"), FailureKind::NotInPlan),
+        ("claude", Some("opus"), FailureKind::Auth),
+    ] {
+        d.hands
+            .failures
+            .failed(cli, model, kind, "their words", now);
+    }
+    let listed = d.hands.act("list_models", json!({})).await;
+    assert!(
+        listed.text.contains("- codex with gpt-6-luna: not in")
+            && listed
+                .text
+                .contains("- claude with every model: not signed in"),
+        "{listed:?}"
+    );
+    d.hands.failures.worked("codex", Some("gpt-6-luna"));
+    let listed = d.hands.act("list_models", json!({})).await;
+    assert!(!listed.text.contains("with gpt-6-luna"), "{listed:?}");
     let dir = d.dir.path().join("models");
     std::fs::create_dir_all(&dir).unwrap();
     let (conv, _) = send_choosing(

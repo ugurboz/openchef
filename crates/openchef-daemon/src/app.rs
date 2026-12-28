@@ -152,6 +152,7 @@ async fn services(
         away: Some(Arc::clone(&away)),
         copies: Some(chef_copies(&paths.shadow)),
         memory: Some(memory.clone()),
+        failures: failures.clone(),
     };
     methods.extend(crate::memory::memory_methods(memory, paths.config.clone()));
     methods.extend(crate::chef::chef_methods(

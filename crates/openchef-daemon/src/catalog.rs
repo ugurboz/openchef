@@ -11,6 +11,10 @@ use openchef_config::catalog::{current, listed_models};
 
 /// How long a CLI's listing is reused.
 const FRESH: Duration = Duration::from_hours(1);
+/// How long a failed listing is reused: a CLI that was slow once, or that the user signs
+/// in to meanwhile, is not left without models for an hour. The open screen asks every
+/// second, so a failure is kept a while too.
+const FAILED_FRESH: Duration = Duration::from_mins(5);
 /// How long one CLI may take to list its models.
 const LIST_TIMEOUT: Duration = Duration::from_secs(20);
 /// The most Chef waits for one CLI's listing, whatever holds it up (#646): the CLI's
@@ -22,6 +26,12 @@ pub(crate) type Lister = Arc<dyn Fn(Runtime) -> Result<Vec<String>, String> + Se
 
 /// One CLI with its agents and every model it lists (or why it could not list them).
 pub(crate) type Listed = (Runtime, Vec<String>, Result<Vec<String>, String>);
+
+/// Whether a listing made `age` ago is still reused.
+const fn is_fresh(age: Duration, listing: &Result<Vec<String>, String>) -> bool {
+    let kept = if listing.is_ok() { FRESH } else { FAILED_FRESH };
+    age.as_secs() < kept.as_secs()
+}
 
 /// Each CLI's listing, as of when it was made.
 type Listings = BTreeMap<Runtime, (Instant, Result<Vec<String>, String>)>;
@@ -312,7 +322,7 @@ impl Catalog {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .get(name)
-            .filter(|(at, _)| at.elapsed() < FRESH)
+            .filter(|(at, l)| is_fresh(at.elapsed(), l))
             .map(|(_, l)| l.clone());
         if let Some(listing) = cached {
             return listing;
@@ -333,19 +343,19 @@ impl Catalog {
         listing
     }
 
-    /// `runtime`'s listing if it is fresh, a success or a failure alike.
+    /// `runtime`'s listing if it is fresh, a success or a failure.
     fn cached(&self, runtime: Runtime) -> Option<Result<Vec<String>, String>> {
         self.listings
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .get(&runtime)
-            .filter(|(at, _)| at.elapsed() < FRESH)
+            .filter(|(at, l)| is_fresh(at.elapsed(), l))
             .map(|(_, l)| l.clone())
     }
 
     /// `runtime`'s listing without waiting for the CLI (#563): the fresh one, else
     /// [`READING`] while a read starts in the background, once. A failed read is kept
-    /// as long as a listing, so it is not read again on every call.
+    /// for [`FAILED_FRESH`], so it is not read again on every call.
     pub(crate) fn listed_now(self: &Arc<Self>, runtime: Runtime) -> Result<Vec<String>, String> {
         if let Some(listing) = self.cached(runtime) {
             return listing;
@@ -367,7 +377,7 @@ impl Catalog {
                     .unwrap_or_else(PoisonError::into_inner)
                     .entry(runtime)
                     .and_modify(|kept| {
-                        if kept.0.elapsed() >= FRESH {
+                        if !is_fresh(kept.0.elapsed(), &kept.1) {
                             *kept = (Instant::now(), listing.clone());
                         }
                     })
@@ -584,6 +594,18 @@ mod tests {
         assert_eq!(of(Runtime::Claude).unwrap(), ["Claude-model"]);
         assert!(of(Runtime::Codex).unwrap_err().contains("within 0s"));
         assert!(c.cached(Runtime::Codex).is_none(), "read again next time");
+    }
+
+    /// Live: agy took over 20 s once, and Chef had no Gemini model for an hour.
+    #[test]
+    fn a_failed_listing_is_read_again_sooner() {
+        use std::time::Duration;
+        let failed = Err("timed out after 20s".to_owned());
+        assert!(super::is_fresh(Duration::from_mins(4), &failed));
+        assert!(!super::is_fresh(Duration::from_mins(5), &failed));
+        let listed = Ok(vec!["opus".to_owned()]);
+        assert!(super::is_fresh(Duration::from_mins(59), &listed));
+        assert!(!super::is_fresh(Duration::from_mins(60), &listed));
     }
 
     /// The screen asks for the list every second: a CLI that never answers is read once,
