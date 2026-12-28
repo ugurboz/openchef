@@ -636,7 +636,8 @@ Three things from the past reach the agents. All are hints; none allows anything
 
 - **Lessons.** When a task ends as `done` or `failed`, the daemon writes one note for its
   project from what the store holds: the checks that passed, the steps with failed attempts
-  and the findings that were fixed. Chef writes its own with `remember`: one for a task
+  and the findings that were fixed. A task that only carries another one's change over after
+  a merge conflict leaves none. Chef writes its own with `remember`: one for a task
   takes the place of the daemon's, one for the project is a note kept on purpose. A lesson
   has up to 600 characters and no secrets. A project keeps 50; tasks' lessons go first, and
   after 180 days. A planner gets up to five, at most 1500 bytes: up to three notes kept on

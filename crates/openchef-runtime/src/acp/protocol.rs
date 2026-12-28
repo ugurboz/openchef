@@ -221,7 +221,45 @@ pub(crate) struct UpdateParams {
     pub(crate) update: Update,
 }
 
+/// Whether a tool call's input says nothing.
+pub(crate) fn is_empty_input(input: &Value) -> bool {
+    input.is_null() || input.as_object().is_some_and(serde_json::Map::is_empty)
+}
+
 impl Update {
+    /// Adds what `news` says of this tool call to what is known of it. Some CLIs announce
+    /// a call first and send its input, title and status in later updates.
+    pub(crate) fn learn(&mut self, news: Self) {
+        let old = std::mem::replace(self, news);
+        for (now, before) in [
+            (&mut self.title, old.title),
+            (&mut self.tool_kind, old.tool_kind),
+            (&mut self.name, old.name),
+            (&mut self.status, old.status),
+        ] {
+            if now.is_empty() {
+                *now = before;
+            }
+        }
+        if is_empty_input(&self.raw_input) {
+            self.raw_input = old.raw_input;
+        }
+        if self.locations.is_none() {
+            self.locations = old.locations;
+        }
+    }
+
+    /// Whether the CLI has announced the call but not yet said what it does. `OpenCode`
+    /// announces a command with only the folder it runs in.
+    pub(crate) fn is_waiting(&self) -> bool {
+        let says_nothing = is_empty_input(&self.raw_input)
+            || self
+                .raw_input
+                .as_object()
+                .is_some_and(|o| o.keys().all(|k| k == "cwd"));
+        self.status == "pending" && says_nothing
+    }
+
     /// A `usage_update`'s session cost in USD (`cost: {amount, currency}`).
     pub(crate) fn cost_usd(&self) -> Option<f64> {
         let cost = &self.cost;

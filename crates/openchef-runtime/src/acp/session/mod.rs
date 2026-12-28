@@ -139,7 +139,7 @@ pub(crate) struct TurnState {
     text: String,
     tools: HashSet<String>,
     results: HashSet<String>,
-    /// Cursor CLI's tool calls, as told so far (D-107).
+    /// The tool calls, as told so far (D-107).
     calls: HashMap<String, Update>,
     /// The tool calls OpenChef refused, with the reason.
     refused_calls: HashMap<String, String>,
