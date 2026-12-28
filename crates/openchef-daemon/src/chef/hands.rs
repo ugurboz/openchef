@@ -1007,7 +1007,8 @@ async fn resolves(
 ) {
     record(s.combines(fix, original).await);
     let what = format!("resolves the conflict of {original}");
-    record(s.chef_action(fix, me, "merge_task", &what).await);
+    // As `start_task`: the task is Chef's own, to retry with another check or to cancel.
+    record(s.chef_action(fix, me, "start_task", &what).await);
 }
 
 /// The default commit is named after the first request. Once the user changed that on the

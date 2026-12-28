@@ -319,6 +319,28 @@ impl Store {
         .await
     }
 
+    /// The tasks of a conversation that changed their status since `since`, with nothing
+    /// of Chef's after it there, oldest first: a daemon that stopped may not have told
+    /// Chef. A line of OpenChef's own counts when it names the task.
+    ///
+    /// # Errors
+    ///
+    /// When the database fails or holds a malformed task.
+    pub async fn untold(&self, since: OffsetDateTime) -> Result<Vec<Task>, Error> {
+        self.read(move |c| {
+            let mut stmt = c.prepare(&format!(
+                "SELECT {TASK_COLUMNS} FROM tasks WHERE conversation_id IS NOT NULL AND \
+                 updated_at >= ?1 AND NOT EXISTS (\
+                 SELECT 1 FROM messages m WHERE m.role = 'chef' AND \
+                 m.conversation_id = tasks.conversation_id AND m.at >= tasks.updated_at AND \
+                 (m.line = 0 OR instr(m.text, tasks.id) > 0)) ORDER BY updated_at, id"
+            ))?;
+            let rows = stmt.query_map([format_time(since)], |r| Ok(scan_task(r)))?;
+            rows.map(|r| r?).collect()
+        })
+        .await
+    }
+
     /// The folders tasks ran in or the user talked to Chef about (#458: Chef does small
     /// work itself, D-089), most recently used first, at most `limit`. Times share one
     /// fixed-width format, so the newest is the largest text.

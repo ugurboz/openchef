@@ -1128,17 +1128,16 @@ async fn failing_turns_back_off() {
 async fn a_message_left_by_the_last_daemon_is_answered() {
     let r = rig(settings(60, 60));
     r.fake.push([Turn::completed("answered late")]);
-    r.chef.unanswered(Vec::new()).await;
-    r.chef
-        .unanswered(vec![crate::chat::Said {
-            id: 6,
-            conversation: 7,
-            folder: "/p".into(),
-            text: "tidy up the tasks".into(),
-            choices: crate::chat::Choices::default(),
-            name: None,
-        }])
-        .await;
+    r.chef.left(Vec::new(), Vec::new()).await;
+    let said = crate::chat::Said {
+        id: 6,
+        conversation: 7,
+        folder: "/p".into(),
+        text: "tidy up the tasks".into(),
+        choices: crate::chat::Choices::default(),
+        name: None,
+    };
+    r.chef.left(vec![said], Vec::new()).await;
     r.until("answered", |s| s.note.as_deref() == Some("answered late"))
         .await;
     let heard = &r.fake.turns()[0];
@@ -1147,6 +1146,63 @@ async fn a_message_left_by_the_last_daemon_is_answered() {
         "{heard}"
     );
     r.chef.stop().await;
+}
+
+/// Found live: a task was done seconds before the daemon was killed. The next Chef never
+/// heard of it, did not merge it and said that all the work was in.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_task_that_ended_as_the_last_daemon_died_reaches_chef() {
+    let d = Desk::open().await;
+    d.s.cancel(&d.task.id).await.unwrap();
+    let mut task = d.s.get(&d.task.id).await.unwrap().task;
+    let r = rig(settings(60, 60));
+    r.fake.push([Turn::completed("merged it")]);
+    // What the user stopped themselves, or what still runs, is no news.
+    r.chef.left(Vec::new(), vec![task.clone()]).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(r.chef.status().await.turns, 0);
+    task.status = openchef_core::TaskStatus::Done;
+    let id = task.id.clone();
+    r.chef.left(Vec::new(), vec![task]).await;
+    r.until("a turn", |s| s.turns >= 1).await;
+    let heard = &r.fake.turns()[0];
+    for want in [
+        format!("task {id} done"),
+        format!("before you told the user about task {id}"),
+        format!("ended [\"{id}\"]"),
+    ] {
+        assert!(heard.contains(&want), "{want}: {heard}");
+    }
+    r.chef.stop().await;
+    d.close().await;
+}
+
+/// A task the new daemon parks at its start is told by its event; the look at what the
+/// last daemon left must not tell it again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_task_chef_hears_of_at_the_start_is_told_once() {
+    let d = Desk::open().await;
+    let mut task = d.s.get(&d.task.id).await.unwrap().task;
+    task.status = openchef_core::TaskStatus::NeedsAttention;
+    let r = rig(settings(60, 60));
+    // The first turn is under way when the look comes.
+    r.fake.push([Turn {
+        hang: true,
+        ..Turn::default()
+    }]);
+    let now = time::OffsetDateTime::now_utc();
+    let mut ev = Event::new(&task.id, now, EventKind::TaskStatus);
+    ev.status = Some("needs_attention".into());
+    ChefTap(r.chef.clone()).publish(ev);
+    r.until("a turn", |s| s.state == "thinking").await;
+    r.chef.left(Vec::new(), vec![task]).await;
+    r.chef.interrupt().await;
+    r.until("the turn over", |s| s.turns == 1 && s.state == "idle")
+        .await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(r.chef.status().await.turns, 1, "{:?}", r.whys.lock());
+    r.chef.stop().await;
+    d.close().await;
 }
 
 /// #598: when Chef's turns keep failing, the waiting conversation hears why, once per
@@ -4508,6 +4564,66 @@ async fn a_merge_of_unchecked_work_is_said() {
         assert!(!r.refused, "{r:?}");
         assert_eq!(r.text.contains("no command checked"), unchecked, "{r:?}");
     }
+    d.close().await;
+}
+
+/// Found live: Chef's own merge started a task for the conflict, and Chef could not change
+/// that task's broken check because it counted as the user's.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_conflict_task_is_chefs_own() {
+    use serde_json::json;
+    let d = Desk::open().await;
+    d.rig
+        .chef
+        .configure(Settings {
+            merge: openchef_config::MergePolicy::Auto,
+            ..settings(60, 60)
+        })
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("note.txt"), "old\n").unwrap();
+    let root = d.s.make_repository(dir.path()).await.unwrap();
+    let mut ids = Vec::new();
+    for text in ["one\n", "two\n"] {
+        d.fake.push([Turn::editing("changed", move |dir| {
+            std::fs::write(dir.join("note.txt"), text).map_err(|e| e.to_string())
+        })]);
+        let t =
+            d.s.run(openchef_engine::service::RunRequest {
+                prompt: "Change the note".into(),
+                dir: root.clone(),
+                ..openchef_engine::service::RunRequest::default()
+            })
+            .await
+            .unwrap();
+        for _ in 0..500 {
+            if d.s.get(&t.id).await.unwrap().task.status == openchef_core::TaskStatus::Done {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        ids.push(t.id.to_string());
+    }
+    d.fake.push([Turn {
+        hang: true,
+        ..Turn::default()
+    }]);
+    let merge = |id: &str| {
+        let args = json!({"task": id, "reason": "done"});
+        d.hands.act("merge_task", args)
+    };
+    let first = merge(&ids[0]).await;
+    assert!(!first.refused, "{first:?}");
+    let second = merge(&ids[1]).await;
+    assert!(second.text.contains("conflict in note.txt"), "{second:?}");
+    let all = d.s.list(openchef_store::TaskFilter::default()).await;
+    let all = all.unwrap();
+    let fix = all.iter().find(|t| t.prompt.contains(&ids[1])).unwrap();
+    let told = d
+        .hands
+        .act("task_status", json!({"task": fix.id.to_string()}))
+        .await;
+    assert!(told.text.contains(r#""started_by":"chef""#), "{told:?}");
     d.close().await;
 }
 

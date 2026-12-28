@@ -51,15 +51,15 @@ pub struct Said {
     pub name: Option<String>,
 }
 
-/// How far back a starting daemon looks for messages the last one left unanswered: a
-/// computer shut down for the night still owes an answer, an older request is stale.
-const UNANSWERED: time::Duration = time::Duration::days(1);
+/// How far back a starting daemon looks for what the last one left untold: a computer
+/// shut down for the night still owes an answer, an older request is stale.
+const LEFT: time::Duration = time::Duration::days(1);
 
 /// What the user said that no daemon has answered, oldest first (D-122).
 pub(crate) async fn unanswered(
     service: &openchef_engine::service::Service,
 ) -> Result<Vec<Said>, openchef_engine::service::Error> {
-    let since = time::OffsetDateTime::now_utc() - UNANSWERED;
+    let since = time::OffsetDateTime::now_utc() - LEFT;
     let left = service.unanswered(since).await?;
     Ok(left
         .into_iter()
@@ -72,6 +72,14 @@ pub(crate) async fn unanswered(
             name: conv.name,
         })
         .collect())
+}
+
+/// The tasks whose last change Chef may not know of, oldest first: it said nothing in
+/// their conversation since.
+pub(crate) async fn untold(
+    service: &openchef_engine::service::Service,
+) -> Result<Vec<openchef_core::Task>, openchef_engine::service::Error> {
+    service.untold(time::OffsetDateTime::now_utc() - LEFT).await
 }
 
 /// The user's choices for the work Chef starts in a conversation (#147, D-070), as

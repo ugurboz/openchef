@@ -470,8 +470,9 @@ pub(crate) struct Status {
 enum Command {
     Event(Box<Event>),
     Said(crate::chat::Said),
-    /// What the user said that the daemon before this one did not answer (D-122).
-    Unanswered(Vec<crate::chat::Said>),
+    /// What the user said that the daemon before this one did not answer (D-122), and the
+    /// tasks it may not have heard of since they changed.
+    Left(Vec<crate::chat::Said>, Vec<openchef_core::Task>),
     Nominate(String, String),
     /// Chef moved a conversation's work to another project (`set_project`, D-089): the
     /// user's message, in the conversation it goes on in.
@@ -738,10 +739,11 @@ impl Chef {
         let _sent = self.tx.send(Command::Said(said)).await;
     }
 
-    /// Hands Chef what the user said that the daemon before this one did not answer.
-    pub(crate) async fn unanswered(&self, said: Vec<crate::chat::Said>) {
+    /// Hands Chef what the daemon before this one left: the user's messages it did not
+    /// answer and the tasks it said nothing about since they changed.
+    pub(crate) async fn left(&self, said: Vec<crate::chat::Said>, tasks: Vec<openchef_core::Task>) {
         // As `said`.
-        let _sent = self.tx.send(Command::Unanswered(said)).await;
+        let _sent = self.tx.send(Command::Left(said, tasks)).await;
     }
 
     /// Records the agent Chef nominated as its successor.
