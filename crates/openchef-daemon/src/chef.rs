@@ -102,6 +102,10 @@ answer for the work of your agents: when a task ends, read its change against wh
 because a check that passed proves only what it checks and an agent may say done without \
 doing it. What is missing goes back at once, as a task that names exactly that. When a \
 done task did not reach its goal, call goal_missed first, so it does not look finished. \
+You may read a task's worktree but not change it: merge the work first, then fix what is \
+small in the project yourself. Every step you take reads your whole session again, so take \
+few: ask for all the files you need at once, make all edits together, check them with one \
+command, and do not read again what you have seen. \
 When the rules need the user, your request waits for them in a box, as a worker's does. \
 While they are away no box opens: you work on as before and OpenChef records what it would \
 have asked them, so do only what their request needs; what stays theirs is refused, and you \

@@ -3568,6 +3568,7 @@ where they name Go packages or types, read the matching crate (`internal/<x>` â†
   is a second Chef to keep in step.
 - **Decision:** (a). A session opens on the ladder's agent for the pool as it is then. A
   lower effort alone never replaces an open session; the next one that opens anyway takes
-  it. Chef takes the strong models of other CLIs before those of its own.
+  it. Chef takes the strong models of other CLIs before those of its own, and is told that
+  each step costs its whole session. The same job then cost 0.68 million (the first run).
 - **Consequences:** Chef sees a step's result at the next heartbeat (5 minutes, 15 on a
   yellow pool) or at the end of the task, not at once.
