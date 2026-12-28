@@ -12,7 +12,7 @@ const PHRASE: usize = 100;
 const CHECK: usize = 200;
 
 /// The lesson of `task`, or `None` when it taught nothing: it was cancelled, it goes on,
-/// or no step got anywhere.
+/// no step got anywhere, or it only brought in another task's change after a conflict.
 pub(super) async fn of(store: &Store, task: &Task) -> Result<Option<String>, Error> {
     match task.status {
         TaskStatus::Done | TaskStatus::Failed => {}
@@ -23,6 +23,9 @@ pub(super) async fn of(store: &Store, task: &Task) -> Result<Option<String>, Err
         | TaskStatus::WaitingQuota
         | TaskStatus::NeedsAttention
         | TaskStatus::Cancelled => return Ok(None),
+    }
+    if store.combines_another(&task.id).await? {
+        return Ok(None);
     }
     let steps = store.steps(&task.id).await?;
     let attempts = store.attempts(&task.id).await?;

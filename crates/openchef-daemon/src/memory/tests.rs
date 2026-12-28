@@ -162,6 +162,12 @@ async fn the_next_planner_reads_what_a_task_taught() {
         "Add the parser: done.\nChecks that passed: `exit 0`."
     );
     assert_eq!(listed.lessons[0].task, Some(first.id.to_string()));
+    // Carrying a change over after a conflict teaches nothing its task did not.
+    let store = &m.store;
+    let done = store.task(&first.id).await.unwrap();
+    assert!(super::lesson::of(store, &done).await.unwrap().is_some());
+    let _set = store.set_combines(&first.id, &first.id).await.unwrap();
+    assert_eq!(super::lesson::of(store, &done).await.unwrap(), None);
 
     let before = fake.turns().len();
     let _second = s
