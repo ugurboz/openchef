@@ -873,6 +873,33 @@ fn unpicked(task: &Task) -> Task {
 }
 
 impl QuotaRouter {
+    /// `task` as `step` sees it: the CLI the plan names for the step stands in the place
+    /// of Chef's pick (D-153). The user's own pin wins over it, and a name nobody here
+    /// has changes nothing.
+    fn for_step<'t>(&self, task: &'t Task, step: &Step) -> std::borrow::Cow<'t, Task> {
+        let users = !task.chef_pick && (task.agent_pin.is_some() || task.model_pin.is_some());
+        let named = step.cli.as_deref().map(str::trim).filter(|_| !users);
+        let runtime = named.and_then(|n| {
+            let is = |s: &str| s.eq_ignore_ascii_case(n);
+            let a = self.agents.iter();
+            a.clone()
+                .find(|a| is(&a.runtime))
+                .or_else(|| a.clone().find(|a| is(&a.name)))
+                .map(|a| a.runtime.as_str())
+        });
+        let Some(runtime) = runtime else {
+            return std::borrow::Cow::Borrowed(task);
+        };
+        let picked = task.model_pin.as_deref().and_then(|p| p.split_once(':'));
+        let model = picked.filter(|(r, _)| *r == runtime).map_or("", |(_, m)| m);
+        std::borrow::Cow::Owned(Task {
+            agent_pin: None,
+            model_pin: Some(format!("{runtime}:{model}")),
+            chef_pick: true,
+            ..task.clone()
+        })
+    }
+
     /// Why the agent `name` cannot take `task`'s work: what the task needs that the
     /// agent does not take in (D-096); `None` when it takes all of it.
     fn lacks(&self, task: &Task, name: &str) -> Option<String> {
@@ -1038,8 +1065,10 @@ impl QuotaRouter {
     /// The step goes on elsewhere then, as an unpinned one does, instead of waiting for
     /// the reset; so does a step of a `team` task whose pick is busy, as waiting there
     /// would run its steps one after another (D-150).
-    fn lets_go(&self, task: &Task, no: &NoAgent, exclude: &[String]) -> bool {
-        let waits = task.mode == Mode::Isolated && self.pick_is_busy(task, exclude);
+    /// A CLI the plan `named` for the step (D-153) is waited for in both modes.
+    fn lets_go(&self, task: &Task, named: bool, no: &NoAgent, exclude: &[String]) -> bool {
+        let holds = named || task.mode == Mode::Isolated;
+        let waits = holds && self.pick_is_busy(task, exclude);
         task.chef_pick && no.quota && !waits
     }
 
@@ -1090,24 +1119,38 @@ impl QuotaRouter {
 
 impl Router for QuotaRouter {
     fn route(&self, task: &Task, step: &Step, exclude: &[String]) -> Result<Agent, NoAgent> {
-        let no = match self.route_among(task, step, exclude, None, &self.counters) {
-            Err(no) if self.lets_go(task, &no, exclude) => no,
+        let task = self.for_step(task, step);
+        let named = matches!(task, std::borrow::Cow::Owned(_));
+        let no = match self.route_among(&task, step, exclude, None, &self.counters) {
+            Err(no) if self.lets_go(&task, named, &no, exclude) => no,
             done => return done,
         };
-        self.route_among(&unpicked(task), step, exclude, None, &self.counters)
+        self.route_among(&unpicked(&task), step, exclude, None, &self.counters)
             .map_err(|other| NoAgent {
                 resume_at: [no.resume_at, other.resume_at].into_iter().flatten().min(),
                 ..other
             })
     }
 
+    fn clis(&self) -> Vec<String> {
+        let mut clis = std::collections::BTreeMap::<&str, Vec<&str>>::new();
+        for a in &self.agents {
+            clis.entry(&a.runtime).or_default().push(&a.name);
+        }
+        clis.iter()
+            .map(|(cli, agents)| format!("`{cli}` ({})", agents.join(", ")))
+            .collect()
+    }
+
     fn stands_in(&self, task: &Task, step: &Step) -> Option<(Agent, String)> {
+        let task = &self.for_step(task, step);
+        let named = matches!(task, std::borrow::Cow::Owned(_));
         // Only a question: it takes no turn of a round robin.
         let counters = Mutex::new(Counters::default());
         let no = self
             .route_among(task, step, &[], None, &counters)
             .err()
-            .filter(|no| self.lets_go(task, no, &[]))?;
+            .filter(|no| self.lets_go(task, named, no, &[]))?;
         let agent = self.route_among(&unpicked(task), step, &[], None, &counters);
         Some((agent.ok()?, no.reason))
     }
@@ -1393,6 +1436,7 @@ mod tests {
             prompt: "p".into(),
             files: Vec::new(),
             builds_on: Vec::new(),
+            cli: None,
             verify: None,
             importance: imp,
             status: StepStatus::Pending,
@@ -1656,6 +1700,50 @@ mod tests {
         assert_eq!(r.route(&task, &step, &[]).unwrap().name, "gpt");
         task.chef_pick = false;
         assert!(r.route(&task, &step, &[]).is_err(), "the user's pin holds");
+    }
+
+    /// D-153: the CLI the plan names for a step takes it, in place of Chef's pick for the
+    /// task. A busy one is waited for, a spent one is replaced, and the user's pin wins.
+    #[test]
+    fn a_step_goes_to_the_cli_its_plan_names() {
+        let mut cfg = config(Strategy::Ordered);
+        for p in cfg.pools.values_mut() {
+            p.max_concurrent = 1;
+        }
+        let q = Arc::new(FakeQuota::default());
+        q.set("claude-max", 0.1, H4);
+        q.set("chatgpt", 0.1, H4);
+        let r = QuotaRouter::new(&cfg, Arc::clone(&q) as Arc<dyn QuotaSource>);
+        assert!(
+            r.clis().contains(&"`codex` (gpt)".to_owned()),
+            "{:?}",
+            r.clis()
+        );
+        let (mut task, mut step) = work(Importance::Normal, None);
+        task.mode = openchef_core::Mode::Team;
+        task.model_pin = Some("claude:opus".into());
+        task.chef_pick = true;
+        for (named, takes) in [
+            (Some("codex"), "gpt"),
+            (Some("GPT"), "gpt"),
+            (Some("nobody"), "opus"),
+            (None, "opus"),
+        ] {
+            step.cli = named.map(str::to_owned);
+            assert_eq!(r.route(&task, &step, &[]).unwrap().name, takes, "{named:?}");
+        }
+        step.cli = Some("codex".into());
+        assert_eq!(
+            r.route(&task, &step, &["chatgpt".into()]).unwrap().name,
+            "opus"
+        );
+        r.attempt_started(&task.id, 1, "gpt");
+        assert!(r.route(&task, &step, &[]).is_err(), "it comes free soon");
+        q.set("chatgpt", 1.0, H4);
+        assert_eq!(r.route(&task, &step, &[]).unwrap().name, "opus", "spent");
+        assert!(r.stands_in(&task, &step).is_some(), "and that is said");
+        task.chef_pick = false;
+        assert_eq!(r.route(&task, &step, &[]).unwrap().name, "opus");
     }
 
     /// D-097: the user's `/model` pin to a fast model runs normal work on that CLI
@@ -1964,6 +2052,7 @@ mod tests {
             prompt: "p".into(),
             files: Vec::new(),
             builds_on: Vec::new(),
+            cli: None,
             verify: None,
             importance: Importance::Normal,
             status: StepStatus::Running,

@@ -68,6 +68,7 @@ pub(crate) fn embedded() -> Vec<Migration> {
         embed!("0027_task_ask_first.sql"),
         embed!("0028_memory.sql"),
         embed!("0029_step_builds_on.sql"),
+        embed!("0030_step_cli.sql"),
     ]
 }
 

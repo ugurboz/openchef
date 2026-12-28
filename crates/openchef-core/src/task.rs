@@ -123,6 +123,8 @@ pub struct Step {
     pub files: Vec<String>,
     /// The indexes of the earlier steps whose result this one needs (D-150).
     pub builds_on: Vec<u32>,
+    /// The CLI (or agent) the user's request names for this step (D-153).
+    pub cli: Option<String>,
     /// The verification command; `None` accepts the step on completion.
     pub verify: Option<String>,
     /// How much a mistake here would hurt.

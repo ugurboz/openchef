@@ -58,6 +58,12 @@ pub trait Router: Send + Sync {
         None
     }
 
+    /// The CLIs a plan may name for a step, each with the agents that run on it, for the
+    /// planner: "`agy` (gemini)".
+    fn clis(&self) -> Vec<String> {
+        Vec::new()
+    }
+
     /// Who takes `step` in place of the agent or model Chef chose for `task`, and why:
     /// what [`Router::route`] decides when the pick cannot run now (D-108). `None` when
     /// the pick holds, or nobody can take the step.

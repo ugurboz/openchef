@@ -307,6 +307,7 @@ fn step(index: u32) -> Step {
         prompt: "p".to_owned(),
         files: Vec::new(),
         builds_on: Vec::new(),
+        cli: None,
         verify: None,
         importance: Importance::Normal,
         status: StepStatus::Pending,

@@ -215,6 +215,7 @@ fn step(id: &TaskId, index: u32) -> openchef_core::Step {
         prompt: "p".into(),
         files: Vec::new(),
         builds_on: Vec::new(),
+        cli: None,
         verify: None,
         importance: Importance::High,
         status: openchef_core::StepStatus::Pending,

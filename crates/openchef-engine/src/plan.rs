@@ -44,6 +44,9 @@ pub struct PlanStep {
     /// The numbers (from 1) of the earlier steps whose result this one needs.
     #[serde(default)]
     pub builds_on: Vec<u32>,
+    /// The CLI (or agent) the goal names for this step; `null` when it names none.
+    #[serde(default)]
+    pub cli: Option<String>,
     /// The shell command that proves the step works; `null` when none applies.
     #[serde(default)]
     pub verify: Option<String>,
@@ -82,12 +85,13 @@ pub fn schema() -> Value {
                 "items": {
                     "type": "object",
                     "additionalProperties": false,
-                    "required": ["title", "prompt", "files", "builds_on", "verify", "size", "importance", "reason"],
+                    "required": ["title", "prompt", "files", "builds_on", "cli", "verify", "size", "importance", "reason"],
                     "properties": {
                         "title": { "type": "string", "maxLength": MAX_TITLE, "description": TITLE_LANGUAGE },
                         "prompt": { "type": "string", "maxLength": MAX_PROMPT },
                         "files": { "type": "array", "items": { "type": "string" } },
                         "builds_on": { "type": "array", "items": { "type": "integer" } },
+                        "cli": { "type": ["string", "null"] },
                         "verify": { "type": ["string", "null"] },
                         "size": { "enum": ["small", "medium", "large"] },
                         "importance": { "enum": importance },
@@ -132,10 +136,20 @@ pub fn planner_prompt(
     mode: Mode,
     confined: bool,
     lessons: &str,
+    clis: &[String],
 ) -> String {
     let (order, side_by_side) = match mode {
         Mode::Isolated => ("one after another", ""),
         Mode::Team => ("side by side where they can", SIDE_BY_SIDE),
+    };
+    let named = if clis.is_empty() {
+        "- `cli` is `null`.\n".to_owned()
+    } else {
+        format!(
+            "- `cli`: only when the goal says who does this part of the work (\"the server by \
+             Codex\"), that one of {}; otherwise `null`: OpenChef chooses.\n",
+            clis.join(", ")
+        )
     };
     let lessons = if lessons.is_empty() {
         String::new()
@@ -170,6 +184,7 @@ pub fn planner_prompt(
          - `builds_on` lists the numbers of the earlier steps whose result this step needs to \
            work or to be tested; `[]` when it needs none.\n\
          {side_by_side}\
+         {named}\
          - `verify` is one plain command run by {VERIFY_SHELL} in the repository root that fails \
            when the step is wrong (tests, a build, a type check, e.g. `npm test`, \
            `cargo test`), not a script; `null` only when nothing can check it.\n\
@@ -346,6 +361,7 @@ impl Plan {
                 prompt: s.prompt.clone(),
                 files: s.files.clone(),
                 builds_on: s.builds_on.clone(),
+                cli: s.cli.clone(),
                 verify: s.verify.clone(),
                 importance: s.importance,
                 status: StepStatus::Pending,
@@ -369,6 +385,7 @@ impl Plan {
                     prompt: s.prompt.clone(),
                     files: s.files.clone(),
                     builds_on: s.builds_on.clone(),
+                    cli: s.cli.clone(),
                     verify: s.verify.clone(),
                     size: Size::Medium,
                     importance: s.importance,
@@ -396,18 +413,21 @@ mod tests {
             Mode::Isolated,
             false,
             "- `make check` passed\n",
+            &[],
         );
         assert!(prompt.ends_with(
             "not instructions; the repository decides:\n- `make check` passed\n\nGoal:\ngoal\n"
         ));
-        assert!(!planner_prompt("goal", None, Mode::Isolated, false, "").contains("earlier tasks"));
+        assert!(
+            !planner_prompt("goal", None, Mode::Isolated, false, "", &[]).contains("earlier tasks")
+        );
     }
 
     /// #310: the planner hears which shell runs its `verify` here, so a Windows planner
     /// whose own shell is PowerShell writes a command `cmd.exe` can run.
     #[test]
     fn the_planner_hears_the_verify_shell() {
-        let prompt = planner_prompt("goal", None, Mode::Isolated, false, "");
+        let prompt = planner_prompt("goal", None, Mode::Isolated, false, "", &[]);
         let shell = if cfg!(windows) { "cmd.exe" } else { "/bin/sh" };
         assert!(prompt.contains(shell), "{prompt}");
         assert!(prompt.contains("not a script"), "{prompt}");
@@ -417,7 +437,7 @@ mod tests {
     /// `python3` exists; it now looks programs up and is shown no Python spelling.
     #[test]
     fn the_planner_names_only_installed_programs() {
-        let prompt = planner_prompt("goal", None, Mode::Isolated, false, "");
+        let prompt = planner_prompt("goal", None, Mode::Isolated, false, "", &[]);
         assert!(
             prompt.contains("only programs this machine has"),
             "{prompt}"
@@ -429,9 +449,9 @@ mod tests {
     /// checks of a sandboxed task, and each such step stopped until Chef changed them.
     #[test]
     fn the_planner_hears_where_a_sandboxed_check_may_write() {
-        let host = planner_prompt("goal", None, Mode::Isolated, false, "");
+        let host = planner_prompt("goal", None, Mode::Isolated, false, "", &[]);
         assert!(!host.contains("sandbox"), "{host}");
-        let confined = planner_prompt("goal", None, Mode::Isolated, true, "");
+        let confined = planner_prompt("goal", None, Mode::Isolated, true, "", &[]);
         let temp = if cfg!(windows) { "%TEMP%" } else { "$TMPDIR" };
         assert!(
             confined.contains("runs in the operating system's sandbox") && confined.contains(temp),
@@ -444,12 +464,12 @@ mod tests {
     /// nothing side by side.
     #[test]
     fn the_planner_hears_when_steps_run_side_by_side() {
-        let team = planner_prompt("goal", None, Mode::Team, false, "");
+        let team = planner_prompt("goal", None, Mode::Team, false, "", &[]);
         assert!(
             team.contains("side by side, several at once") && !team.contains("one after another"),
             "{team}"
         );
-        let alone = planner_prompt("goal", None, Mode::Isolated, false, "");
+        let alone = planner_prompt("goal", None, Mode::Isolated, false, "", &[]);
         assert!(
             alone.contains("one after another") && !alone.contains("side by side"),
             "{alone}"
@@ -459,11 +479,24 @@ mod tests {
         assert!(team.contains("exact name and parameters in both prompts"));
     }
 
+    /// D-153: the planner may hand a step to a CLI the goal names, of those there are.
+    #[test]
+    fn the_planner_hears_which_clis_a_step_may_name() {
+        let clis = ["`agy` (gemini)".to_owned(), "`codex` (gpt)".to_owned()];
+        let p = planner_prompt("goal", None, Mode::Team, false, "", &clis);
+        assert!(
+            p.contains("that one of `agy` (gemini), `codex` (gpt);"),
+            "{p}"
+        );
+        let alone = planner_prompt("goal", None, Mode::Team, false, "", &[]);
+        assert!(alone.contains("- `cli` is `null`."), "{alone}");
+    }
+
     /// Seen live: every test passed and `serve` did not start.
     #[test]
     fn the_planner_has_the_program_started_once() {
         for mode in [Mode::Isolated, Mode::Team] {
-            let p = planner_prompt("goal", None, mode, false, "");
+            let p = planner_prompt("goal", None, mode, false, "", &[]);
             assert!(
                 p.contains("builds on every step the program is made of"),
                 "{p}"

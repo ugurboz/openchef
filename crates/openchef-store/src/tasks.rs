@@ -61,7 +61,7 @@ pub struct StepChange {
 pub(crate) const TASK_COLUMNS: &str = "id, kind, status, prompt, repo_root, base_commit, mode, backend, importance, \
      permission_mode, agent_pin, branch, worktree, resume_at, reason, created_at, updated_at, unattended, workspace, verify, plan_approved_by_user, conversation_id, model_pin, needs, council, chef_pick, base_branch";
 
-const STEP_COLUMNS: &str = "task_id, idx, title, prompt, files, verify, importance, status, retries, verified_commit, updated_at, builds_on";
+const STEP_COLUMNS: &str = "task_id, idx, title, prompt, files, verify, importance, status, retries, verified_commit, updated_at, builds_on, cli";
 
 pub(crate) fn scan_task(r: &Row<'_>) -> Result<Task, Error> {
     let text = |i: usize| -> Result<String, Error> { Ok(r.get::<_, String>(i)?) };
@@ -130,6 +130,7 @@ pub(crate) fn scan_step(r: &Row<'_>) -> Result<Step, Error> {
             column: "steps.builds_on",
             value: builds_on,
         })?,
+        cli: r.get(12)?,
         verify: r.get(5)?,
         importance: parse_enum("steps.importance", &r.get::<_, String>(6)?)?,
         status: parse_enum("steps.status", &r.get::<_, String>(7)?)?,
@@ -159,8 +160,8 @@ pub(crate) fn insert_step(
         .map_err(|e| Error::Invalid(format!("step {} builds_on: {e}", s.index)))?;
     let _ = tx.execute(
         "INSERT INTO steps (task_id, idx, title, prompt, files, verify, importance, status, retries, \
-         verified_commit, updated_at, builds_on) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+         verified_commit, updated_at, builds_on, cli) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
         params![
             id.as_str(),
             s.index,
@@ -173,7 +174,8 @@ pub(crate) fn insert_step(
             s.retries,
             s.verified_commit.as_deref().and_then(non_empty),
             now,
-            builds_on
+            builds_on,
+            s.cli.as_deref().and_then(non_empty)
         ],
     )?;
     Ok(())

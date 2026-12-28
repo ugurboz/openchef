@@ -903,6 +903,9 @@ pub fn plan_lines(p: &PlanResult) -> Vec<String> {
             let after: Vec<String> = s.builds_on.iter().map(u32::to_string).collect();
             out.push(format!("   after   step {}", after.join(", ")));
         }
+        if let Some(cli) = &s.cli {
+            out.push(format!("   by      {cli}"));
+        }
         if let Some(v) = &s.verify {
             out.push(format!("   verify  {v}"));
         }
