@@ -2281,17 +2281,19 @@ async fn a_silent_planner_is_replaced() {
     }
 }
 
-/// A planner that crashes is replaced too; with nobody left the task says why.
+/// A planner that crashes, or whose account lacks the model, is replaced too; with nobody
+/// left the task says why.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_crashed_planner_is_replaced() {
     let e = env().await;
     let s = e.service();
-    e.claude
-        .push([Turn::failing(FailureKind::Crashed, "it broke")]);
-    e.codex
-        .push([Turn::completed(plan_answer(&[("only", "true")]))]);
-    let t = s.pipeline(e.run("plan it"), false).await.unwrap();
-    e.wait_status(&t.id, TaskStatus::AwaitingApproval).await;
+    for kind in [FailureKind::Crashed, FailureKind::NotInPlan] {
+        e.claude.push([Turn::failing(kind, "it broke")]);
+        e.codex
+            .push([Turn::completed(plan_answer(&[("only", "true")]))]);
+        let t = s.pipeline(e.run("plan it"), false).await.unwrap();
+        e.wait_status(&t.id, TaskStatus::AwaitingApproval).await;
+    }
 
     for cli in [&e.claude, &e.codex] {
         cli.push([Turn::failing(FailureKind::Crashed, "it broke")]);
