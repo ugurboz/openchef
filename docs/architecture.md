@@ -645,8 +645,9 @@ Three things from the past reach the agents. All are hints; none allows anything
   gets five of each project it talks about, the newest instead of the matching ones.
 - **Track record.** Per agent and kind of work (`bugfix`, `feature`, `refactor`, `test`,
   `docs`, `general`; guessed from a step's files and title): finished attempts, those whose
-  checks passed, and the serious findings on them. An attempt that ran out of quota, was
-  stopped or never opened a session does not count. `list_models` tells Chef the record. The
+  checks passed, and the serious findings on them. The work counts for the agent whose model
+  did it, also when Chef laid that model over another agent. An attempt that ran out of
+  quota, was stopped or never opened a session does not count. `list_models` tells Chef the record. The
   `auto` strategy (§7.4) multiplies an agent's score by 0.7 to 1 for it, from five attempts
   on.
 - **The user's answers.** How often the user allowed and refused each kind of request, for

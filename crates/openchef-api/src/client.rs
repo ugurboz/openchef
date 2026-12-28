@@ -121,11 +121,19 @@ impl Client {
         method: &str,
         params: impl Serialize,
     ) -> Result<R, Error> {
-        Ok(self
+        let answer = self
             .connection
             .peer
             .call(method, params, &self.cancel)
-            .await?)
+            .await;
+        match answer {
+            Err(linerpc::Error::Rpc { error, .. })
+                if error.code == linerpc::CODE_METHOD_NOT_FOUND =>
+            {
+                Err(Error::UnknownMethod(method.to_owned()))
+            }
+            answer => Ok(answer?),
+        }
     }
 
     /// The daemon's status.

@@ -139,6 +139,13 @@ pub enum Error {
     /// with the old daemon still running.
     #[error("client and daemon versions differ ({0}); restart the daemon (openchef daemon stop)")]
     VersionMismatch(String),
+    /// The daemon does not know this method: an update started a newer client while the old
+    /// daemon still runs.
+    #[error(
+        "the running OpenChef service does not know {0:?}: it is most likely older than this \
+         openchef; restart it (openchef daemon stop)"
+    )]
+    UnknownMethod(String),
     /// The call failed.
     #[error("api: {0}")]
     Rpc(#[from] openchef_runtime::linerpc::Error),

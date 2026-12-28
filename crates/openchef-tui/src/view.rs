@@ -1396,10 +1396,17 @@ fn modal(app: &App, m: &crate::app::Modal, frame: &mut Frame<'_>, home: Rect, ar
     let Some((title, lines)) = modal_text(app, m, area) else {
         return;
     };
+    let fixed = if let crate::app::Modal::Memory { data, .. } = m {
+        crate::memory::widest(data.as_deref(), inner_width(area), &|at| {
+            crate::chat::when(at, app.now, app.local_offset)
+        })
+    } else {
+        0
+    };
     let width = lines
         .iter()
         .map(Line::width)
-        .chain([title.chars().count()])
+        .chain([title.chars().count(), fixed])
         .max()
         .unwrap_or(0)
         .saturating_add(6);
