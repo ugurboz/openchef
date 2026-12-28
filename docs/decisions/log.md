@@ -3063,6 +3063,11 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   OpenChef's own lines in Chef's name (it waits for quota, it keeps failing) are marked
   in the store and answer nothing.
 - **Cost:** an answer given in a conversation counts for every message before it there.
+- **Note (2026-12-28):** what Chef heard of its tasks was in memory only too. In a trial a
+  task was done 15 s before the daemon was killed: the next Chef never merged it and told
+  the user that all the work was in. At its start the daemon now also hands Chef the tasks
+  that ended or stopped in the last day with nothing of Chef's after it in their
+  conversation. The same limit holds: whatever Chef said there later counts for them.
 
 ## D-123 — A change another task brought in after a conflict counts as merged
 *2026-12-20 · maintainer · extends D-110*

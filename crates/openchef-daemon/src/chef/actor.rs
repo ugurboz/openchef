@@ -54,15 +54,18 @@ pub(super) fn wakes(ev: &Event) -> bool {
     ev.status
         .as_deref()
         .and_then(|s| s.parse::<TaskStatus>().ok())
-        .is_some_and(|s| {
-            matches!(
-                s,
-                TaskStatus::Done
-                    | TaskStatus::Failed
-                    | TaskStatus::NeedsAttention
-                    | TaskStatus::AwaitingApproval
-            )
-        })
+        .is_some_and(wakes_chef)
+}
+
+/// Whether Chef hears of a task that is now `status`: it ended or waits for someone.
+const fn wakes_chef(status: TaskStatus) -> bool {
+    matches!(
+        status,
+        TaskStatus::Done
+            | TaskStatus::Failed
+            | TaskStatus::NeedsAttention
+            | TaskStatus::AwaitingApproval
+    )
 }
 
 /// Whether a task's new status leaves none of its attempts running, whether or not each
@@ -215,7 +218,10 @@ impl Actor {
                             self.wait_until = None;
                         }
                     }
-                    Some(Command::Unanswered(left)) => self.left_unanswered(left),
+                    Some(Command::Left(said, tasks)) => {
+                        self.left_untold(&tasks);
+                        self.left_unanswered(said);
+                    }
                     Some(Command::Status(reply)) => {
                         let mut status = self.status.clone();
                         status.doing.clone_from(
@@ -319,6 +325,24 @@ impl Actor {
         self.said.insert(0, said);
     }
 
+    /// Tasks that stopped or ended while the last daemon went down: its Chef heard of them
+    /// in memory only, and a done task nobody tells of is never merged.
+    fn left_untold(&mut self, tasks: &[openchef_core::Task]) {
+        for t in tasks.iter().filter(|t| wakes_chef(t.status)) {
+            // One this daemon parked at its own start is heard of already.
+            let id = t.id.as_str();
+            if self.ended.contains(id) || self.taken.ended.contains(id) {
+                continue;
+            }
+            self.notes.push(format!(
+                "the daemon stopped before you told the user about task {}: you may have \
+                 acted on it already, so look at it before you do",
+                t.id
+            ));
+            self.task_stopped(&t.id, t.status.as_str());
+        }
+    }
+
     /// Messages the daemon stopped on. That turn may have acted before it was stopped, and
     /// what it did is not in this process: Chef looks before it acts again.
     fn left_unanswered(&mut self, left: Vec<crate::chat::Said>) {
@@ -353,15 +377,14 @@ impl Actor {
     }
 
     /// A task ended or waits for someone.
-    fn task_stopped(&mut self, ev: &Event) {
-        self.ended.insert(ev.task.to_string());
-        self.asked_to_tell.remove(ev.task.as_str());
-        let status = ev.status.as_deref().unwrap_or_default();
+    fn task_stopped(&mut self, task: &openchef_core::TaskId, status: &str) {
+        self.ended.insert(task.to_string());
+        self.asked_to_tell.remove(task.as_str());
         // A plan that waits shows itself in a box.
-        if status != TaskStatus::AwaitingApproval.as_str() && !self.untold.contains(&ev.task) {
-            self.untold.push(ev.task.clone());
+        if status != TaskStatus::AwaitingApproval.as_str() && !self.untold.contains(task) {
+            self.untold.push(task.clone());
         }
-        self.want(format!("task {} {status}", ev.task));
+        self.want(format!("task {task} {status}"));
     }
 
     pub(super) fn event(&mut self, ev: &Event) {
@@ -445,7 +468,9 @@ impl Actor {
                     }
                 }
             }
-            EventKind::TaskStatus if wakes(ev) => self.task_stopped(ev),
+            EventKind::TaskStatus if wakes(ev) => {
+                self.task_stopped(&ev.task, ev.status.as_deref().unwrap_or_default());
+            }
             EventKind::Notice => self.noticed(ev),
             EventKind::TaskStatus
             | EventKind::VerifyStarted

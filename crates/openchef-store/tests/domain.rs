@@ -1860,3 +1860,50 @@ async fn a_replaced_check_is_no_longer_the_users() {
     let want = ["cargo test", "sh x"].map(|c| Some(c.to_owned()));
     assert_eq!(checks, want, "a verified step keeps the check it passed");
 }
+
+/// Found live: a task ended seconds before the daemon was killed, and the next one never
+/// told Chef: its work was left out of the branch and Chef said everything was done.
+#[tokio::test]
+async fn a_task_that_ended_with_nothing_said_after_it_is_untold() {
+    let db = open_domain().await;
+    let c = db.create_conversation(Path::new("/repo"), "t").await;
+    let c = c.unwrap().id;
+    let end = async |conversation: Option<i64>| {
+        let (mut task, steps) = new_run_task();
+        task.conversation = conversation;
+        let task = db.create_task(task, steps).await.unwrap().0;
+        let to = TaskStatus::NeedsAttention;
+        db.transition_task(&task.id, TaskStatus::Running, to, TaskChange::default())
+            .await
+            .unwrap()
+    };
+    let left = async |since: OffsetDateTime| {
+        let found = db.untold(since).await.unwrap();
+        found.into_iter().map(|t| t.id).collect::<Vec<_>>()
+    };
+    let say = async |text: &str, line: bool| {
+        db.add_message_with(c, Role::Chef, text, vec![], vec![], line)
+            .await
+            .unwrap()
+    };
+    let always = OffsetDateTime::UNIX_EPOCH;
+
+    let told = end(Some(c)).await;
+    assert_eq!(left(always).await, [told.id]);
+    let _said = say("The first one stopped.", false).await;
+    assert_eq!(left(always).await, []);
+
+    let first = end(Some(c)).await;
+    let second = end(Some(c)).await;
+    // One started outside any conversation is not Chef's to tell.
+    let _outside = end(None).await;
+    // OpenChef's own line tells of a task only when it names it.
+    let _line = say("I continue at 15:00", true).await;
+    assert_eq!(left(always).await, [first.id.clone(), second.id.clone()]);
+    assert_eq!(
+        left(second.updated_at).await,
+        std::slice::from_ref(&second.id)
+    );
+    let _line = say(&format!("Task {} stopped or ended.", first.id), true).await;
+    assert_eq!(left(always).await, [second.id]);
+}

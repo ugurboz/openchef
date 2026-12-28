@@ -74,13 +74,19 @@ pub fn daemon_options(
     }
 }
 
-/// Hands Chef the messages the last daemon stopped on (D-122).
+/// Hands Chef what the last daemon stopped on (D-122): the messages it had not answered
+/// and the tasks it had said nothing about since they stopped or ended.
 async fn answer_what_was_left(service: &Service, chef: &Chef) {
-    match crate::chat::unanswered(service).await {
-        Ok(left) => chef.unanswered(left).await,
-        // The daemon works without them.
-        Err(e) => log(&format!("read unanswered messages: {e}")),
-    }
+    // The daemon works without them.
+    let said = crate::chat::unanswered(service).await.unwrap_or_else(|e| {
+        log(&format!("read unanswered messages: {e}"));
+        Vec::new()
+    });
+    let tasks = crate::chat::untold(service).await.unwrap_or_else(|e| {
+        log(&format!("read untold tasks: {e}"));
+        Vec::new()
+    });
+    chef.left(said, tasks).await;
 }
 
 fn log(line: &str) {
