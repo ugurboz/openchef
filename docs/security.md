@@ -112,7 +112,10 @@ D-036):
   repository, never from the worktree's `.git` file, which the agent can rewrite.
 - **OpenChef's own git** in a task worktree (with or without `--sandbox`) is pinned to
   those same directories and runs no git hooks and no file system monitor, so a
-  rewritten `.git` file or a hook does not make OpenChef run an agent's command.
+  rewritten `.git` file or a hook does not make OpenChef run an agent's command. It does
+  not look into a repository inside the worktree, and it stops when the worktree's own
+  settings (`config.worktree`) hold something the repository's do not. Chef runs no git in
+  a task's worktree: it reads the task's branch from the project's folder.
 - **The agent CLI's own files:** a sandboxed session may write the CLI's state
   (`~/.claude`, `~/.claude.json`, `~/.codex`, `~/.gemini`: transcripts, logins,
   caches), but not what makes the CLI run a command in later, unconfined sessions:

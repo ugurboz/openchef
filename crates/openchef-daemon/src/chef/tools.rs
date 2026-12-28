@@ -220,7 +220,8 @@ impl ChefTools {
             self.policies.private.clone(),
         )
         .map_err(|e| e.to_string())?
-        .with_scope(scope(&at.folder));
+        .with_scope(scope(&at.folder))
+        .without_git_in(&self.policies.worktrees);
         let request = permission_request(req);
         let v = eval.evaluate(&request);
         let ask_user = || {
@@ -690,6 +691,35 @@ mod tests {
             let out = decide(&t, req("Read", RequestKind::Tool, None, Some(&link))).await;
             assert!(!out.allow, "a link out of the worktree is not the worktree");
             assert_eq!(q.asked().len(), 2);
+        }
+    }
+
+    /// An agent can rewrite the `.git` file of its worktree, or make a repository inside
+    /// it: git run there by Chef, outside the sandbox, would follow it.
+    #[tokio::test]
+    async fn chef_runs_no_git_in_a_task_worktree() {
+        let dir = tempfile::tempdir().unwrap();
+        let task = dir.path().join("home/.openchef/worktrees/repo-1/abc");
+        std::fs::create_dir_all(task.join("sub")).unwrap();
+        let task = task.to_string_lossy().replace('\\', "/");
+        let mode = Some(PermissionMode::BypassPermissions);
+        for (mode, away) in [(None, false), (mode, false), (None, true)] {
+            let (t, q, ws) = tools(dir.path(), "", mode, away, ApprovalStatus::Allowed);
+            let bash = |c: &str| req("Bash", RequestKind::Command, Some(c), None);
+            for line in [
+                format!("cd '{task}' && git status --short; git log -3"),
+                format!("cd '{task}/sub' && git diff"),
+                format!("git -C '{task}' diff HEAD"),
+            ] {
+                let d = decide(&t, bash(&line)).await;
+                assert!(!d.allow, "{mode:?} {away} {line}");
+                assert!(d.message.contains("openchef/<task id>"), "{}", d.message);
+            }
+            assert!(q.asked().is_empty() && q.recorded().is_empty());
+            std::fs::create_dir_all(Path::new(&ws).join(".git")).unwrap();
+            assert!(decide(&t, bash("git diff main...openchef/abc")).await.allow);
+            let d = decide(&t, bash(&format!("cd '{task}' && ls"))).await;
+            assert_eq!(d.allow, !away, "{mode:?} {d:?}");
         }
     }
 

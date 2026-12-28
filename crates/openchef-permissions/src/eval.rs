@@ -119,6 +119,8 @@ pub struct Evaluator {
     private: Vec<PathBuf>,
     /// The built-in deny rules (history-rewriting git, protected directories).
     invariant: Vec<Rule>,
+    /// Where other agents work ([`Evaluator::without_git_in`]).
+    agents: Option<PathBuf>,
 }
 
 /// The worse of two verdicts; at equal decisions one backed by a rule wins.
@@ -178,6 +180,7 @@ impl Evaluator {
             home: home.to_path_buf(),
             private,
             invariant,
+            agents: None,
         })
     }
 
@@ -185,6 +188,14 @@ impl Evaluator {
     #[must_use]
     pub fn with_scope(mut self, scope: Scope) -> Self {
         self.scope = scope;
+        self
+    }
+
+    /// The same evaluator, refusing git in `agents`, where other agents work: one can
+    /// rewrite its `.git` file or make a repository, whose settings name commands git runs.
+    #[must_use]
+    pub fn without_git_in(mut self, agents: &Path) -> Self {
+        self.agents = Some(agents.to_path_buf());
         self
     }
 
@@ -340,13 +351,13 @@ impl Evaluator {
         combine(all(&cd, dirs), all(&inner, &targets))
     }
 
-    /// One simple command of a line, run in `dir`.
-    fn simple(&self, s: &Simple, dir: &Path) -> Step {
-        let matches = |r: &Rule| r.matches_tool("Bash") && r.matches_command(s);
-        // Refusing and asking rules also see the command as the system runs it.
+    /// Why `s` may not run in `dir` whatever else it does: OpenChef's own rules, the
+    /// user's `deny` rules, git where other agents work.
+    fn refused(&self, s: &Simple, dir: &Path) -> Option<Verdict> {
+        // Refusing rules also see the command as the system runs it.
         let guards = |r: &Rule| r.matches_tool("Bash") && r.guards_command(s);
         if let Some(r) = first(&self.invariant, guards) {
-            return Step::Deny(Verdict::by(
+            return Some(Verdict::by(
                 Decision::Deny,
                 format!("invariant: {}", r.raw),
                 format!(
@@ -356,11 +367,29 @@ impl Evaluator {
             ));
         }
         if let Some(r) = first(&self.policy.deny, guards) {
-            return Step::Deny(Verdict::by(
+            return Some(Verdict::by(
                 Decision::Deny,
                 r.raw.clone(),
                 format!("{:?} is denied by {}", s.line(), r.raw),
             ));
+        }
+        let agents = self.agents.as_deref().filter(|_| is_git(s))?;
+        pathguard::is_within(agents, dir).unwrap_or(true).then(|| {
+            Verdict::new(
+                Decision::Deny,
+                "git in a task's folder follows what its agent wrote there; run it in the \
+                     project's folder on the task's branch, openchef/<task id>",
+            )
+        })
+    }
+
+    /// One simple command of a line, run in `dir`.
+    fn simple(&self, s: &Simple, dir: &Path) -> Step {
+        let matches = |r: &Rule| r.matches_tool("Bash") && r.matches_command(s);
+        // Refusing and asking rules also see the command as the system runs it.
+        let guards = |r: &Rule| r.matches_tool("Bash") && r.guards_command(s);
+        if let Some(v) = self.refused(s, dir) {
+            return Step::Deny(v);
         }
         let mut worst = Verdict::allow();
         let abs = |p: &str| pathguard::absolute(p, dir, &self.home);
