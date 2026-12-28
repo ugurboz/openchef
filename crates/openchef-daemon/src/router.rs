@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use openchef_config::{Billing, Config, Phase, Strategy};
 use openchef_core::memory::classify_work;
-use openchef_core::{Importance, Step, Task, TaskId};
+use openchef_core::{Importance, Mode, Step, Task, TaskId};
 use openchef_engine::{Agent, Avoid, NoAgent, Router};
 use openchef_quota::{Admission, Health, admit, headroom};
 use openchef_router::{Candidate, Counters, EffortInput, Request, choose, resolve_effort};
@@ -1036,9 +1036,11 @@ impl QuotaRouter {
 
     /// D-108: whether Chef's pick for `task`, refused with `no`, is spent or cannot run.
     /// The step goes on elsewhere then, as an unpinned one does, instead of waiting for
-    /// the reset.
+    /// the reset; so does a step of a `team` task whose pick is busy, as waiting there
+    /// would run its steps one after another (D-150).
     fn lets_go(&self, task: &Task, no: &NoAgent, exclude: &[String]) -> bool {
-        task.chef_pick && no.quota && !self.pick_is_busy(task, exclude)
+        let waits = task.mode == Mode::Isolated && self.pick_is_busy(task, exclude);
+        task.chef_pick && no.quota && !waits
     }
 
     /// Whether Chef's pick for `task` only waits for a free session, which comes soon
@@ -1390,6 +1392,7 @@ mod tests {
             title: "s".into(),
             prompt: "p".into(),
             files: Vec::new(),
+            builds_on: Vec::new(),
             verify: None,
             importance: imp,
             status: StepStatus::Pending,
@@ -1631,6 +1634,28 @@ mod tests {
         );
         task.chef_pick = false;
         assert!(r.stands_in(&task, &step).is_none(), "the user's waits");
+    }
+
+    /// D-150: Chef picks one model for a pipeline. When its CLI is full, a step of a team
+    /// task goes to another CLI; one of an isolated task waits for the pick.
+    #[test]
+    fn a_team_step_does_not_wait_for_chefs_busy_pick() {
+        let mut cfg = config(Strategy::Ordered);
+        for p in cfg.pools.values_mut() {
+            p.max_concurrent = 1;
+        }
+        let q = Arc::new(FakeQuota::default());
+        q.set("claude-max", 0.1, H4);
+        q.set("chatgpt", 0.1, H4);
+        let r = QuotaRouter::new(&cfg, Arc::clone(&q) as Arc<dyn QuotaSource>);
+        let (mut task, step) = work(Importance::Normal, Some("opus"));
+        task.chef_pick = true;
+        r.attempt_started(&task.id, 1, "opus");
+        assert!(r.route(&task, &step, &[]).is_err(), "it comes free soon");
+        task.mode = openchef_core::Mode::Team;
+        assert_eq!(r.route(&task, &step, &[]).unwrap().name, "gpt");
+        task.chef_pick = false;
+        assert!(r.route(&task, &step, &[]).is_err(), "the user's pin holds");
     }
 
     /// D-097: the user's `/model` pin to a fast model runs normal work on that CLI
@@ -1938,6 +1963,7 @@ mod tests {
             title: "s".into(),
             prompt: "p".into(),
             files: Vec::new(),
+            builds_on: Vec::new(),
             verify: None,
             importance: Importance::Normal,
             status: StepStatus::Running,

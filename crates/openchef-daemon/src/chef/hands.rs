@@ -1790,7 +1790,7 @@ pub(super) async fn change_step(
                 .ok_or_else(|| format!("no step {after} to add after"))?,
         };
         let title = step.title.trim().to_owned();
-        plan.steps.insert(at, step);
+        plan.insert(at, step);
         format!("step {} {title:?}", at + 1)
     } else {
         let number = a
@@ -1810,7 +1810,7 @@ pub(super) async fn change_step(
         {
             return Err(format!("step {number} is verified"));
         }
-        let gone = plan.steps.remove(pos);
+        let gone = plan.remove(pos);
         format!("step {number} {:?}", gone.title)
     };
     let steps = s

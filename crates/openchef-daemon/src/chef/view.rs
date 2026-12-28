@@ -194,6 +194,9 @@ const USER_AWAY: &str = "The user is away. Ask them nothing and wait for no answ
     once, decide each open point as they most likely want it, and say what you assumed when you \
     tell them the result.\n";
 
+/// The role says it too, far above: in English work Chef went over to English in a live job.
+const THEIR_LANGUAGE: &str = "Write to the user in the language of user_wrote.\n";
+
 /// The message Chef reads: why it is asked, whether the user is `away`, then the work,
 /// quota and requests.
 pub(crate) fn digest(
@@ -205,7 +208,9 @@ pub(crate) fn digest(
 ) -> String {
     let body = serde_json::json!({ "tasks": tasks, "quota": pools, "pending_requests": pending });
     let away = if away { USER_AWAY } else { "" };
-    format!("Digest — {}\n{away}{body}", why.join("; "))
+    let theirs = tasks.iter().any(|t| t.get("user_wrote").is_some());
+    let language = if theirs { THEIR_LANGUAGE } else { "" };
+    format!("Digest — {}\n{away}{language}{body}", why.join("; "))
 }
 
 /// The user's messages, put before the digest: they come first (R7.O1).

@@ -282,6 +282,7 @@ impl Harness {
             title: "create done.txt".into(),
             prompt: "Create a file named done.txt.".into(),
             files: Vec::new(),
+            builds_on: Vec::new(),
             verify: verify.map(str::to_owned),
             importance: Importance::Normal,
             status: StepStatus::Pending,

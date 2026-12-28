@@ -4,7 +4,7 @@
 
 use std::path::{Component, Path};
 
-use openchef_core::{Importance, MAX_STEPS, Step, StepStatus, TaskId};
+use openchef_core::{Importance, MAX_STEPS, Mode, Step, StepStatus, TaskId};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use time::OffsetDateTime;
@@ -41,6 +41,9 @@ pub struct PlanStep {
     /// Files the step will touch, relative to the repository root.
     #[serde(default)]
     pub files: Vec<String>,
+    /// The numbers (from 1) of the earlier steps whose result this one needs.
+    #[serde(default)]
+    pub builds_on: Vec<u32>,
     /// The shell command that proves the step works; `null` when none applies.
     #[serde(default)]
     pub verify: Option<String>,
@@ -79,11 +82,12 @@ pub fn schema() -> Value {
                 "items": {
                     "type": "object",
                     "additionalProperties": false,
-                    "required": ["title", "prompt", "files", "verify", "size", "importance", "reason"],
+                    "required": ["title", "prompt", "files", "builds_on", "verify", "size", "importance", "reason"],
                     "properties": {
                         "title": { "type": "string", "maxLength": MAX_TITLE, "description": TITLE_LANGUAGE },
                         "prompt": { "type": "string", "maxLength": MAX_PROMPT },
                         "files": { "type": "array", "items": { "type": "string" } },
+                        "builds_on": { "type": "array", "items": { "type": "integer" } },
                         "verify": { "type": ["string", "null"] },
                         "size": { "enum": ["small", "medium", "large"] },
                         "importance": { "enum": importance },
@@ -106,10 +110,31 @@ const VERIFY_SHELL: &str = if cfg!(windows) {
 /// Where a sandboxed task's checks may write, as the planner is told.
 const VERIFY_TEMP: &str = if cfg!(windows) { "%TEMP%" } else { "$TMPDIR" };
 
+/// What a planner of a `team` task hears: without it every plan was one chain, and the
+/// mode ran nothing side by side (D-150).
+const SIDE_BY_SIDE: &str = "- The steps run side by side, several at once on different agents, \
+     each in its own copy of the repository. A step starts when the steps in its `builds_on` \
+     and the earlier steps that name one of its `files` are finished, and its work is then \
+     joined with theirs. Plan for it: put what several steps need (the data model, an \
+     interface, shared helpers) into one early step, then divide the rest by files, each step \
+     with its own tests, so that no two of them change the same file. Name every file in \
+     `files`: a step without any waits for all the others. Never chain steps that could run \
+     at the same time.\n";
+
 /// The planner's instructions for a goal; `confined` when the task's checks run in the
 /// OS sandbox, `lessons` what earlier tasks taught about the project, a line each.
 #[must_use]
-pub fn planner_prompt(goal: &str, verify: Option<&str>, confined: bool, lessons: &str) -> String {
+pub fn planner_prompt(
+    goal: &str,
+    verify: Option<&str>,
+    mode: Mode,
+    confined: bool,
+    lessons: &str,
+) -> String {
+    let (order, side_by_side) = match mode {
+        Mode::Isolated => ("one after another", ""),
+        Mode::Team => ("side by side where they can", SIDE_BY_SIDE),
+    };
     let lessons = if lessons.is_empty() {
         String::new()
     } else {
@@ -133,13 +158,16 @@ pub fn planner_prompt(goal: &str, verify: Option<&str>, confined: bool, lessons:
     };
     format!(
         "You are the planner. Read the repository (you cannot change anything) and split the goal \
-         below into 1 to {MAX_STEPS} steps that other agents will implement one after another, \
+         below into 1 to {MAX_STEPS} steps that other agents will implement {order}, \
          each in a fresh session that sees only its own step's prompt.\n\
          \n\
          Rules:\n\
          - Each step must be independently verifiable and leave the repository working.\n\
          - Prompts are self-contained: name the files, the behaviour and the constraints.\n\
          - `files` lists paths relative to the repository root that the step will change.\n\
+         - `builds_on` lists the numbers of the earlier steps whose result this step needs to \
+           work or to be tested; `[]` when it needs none.\n\
+         {side_by_side}\
          - `verify` is one plain command run by {VERIFY_SHELL} in the repository root that fails \
            when the step is wrong (tests, a build, a type check, e.g. `npm test`, \
            `cargo test`), not a script; `null` only when nothing can check it.\n\
@@ -247,6 +275,12 @@ pub fn problems(plan: &Plan) -> Vec<String> {
             s.verify.as_deref().is_none_or(|v| !v.trim().is_empty()),
             format!("step {n}: verify is empty; use null for none"),
         );
+        for b in &s.builds_on {
+            check(
+                (1..n).contains(&usize::try_from(*b).unwrap_or(0)),
+                format!("step {n}: builds_on names {b}, which is no earlier step"),
+            );
+        }
         for f in &s.files {
             check(
                 inside(f),
@@ -266,6 +300,36 @@ fn inside(path: &str) -> bool {
 }
 
 impl Plan {
+    /// Puts `step` at position `at` (from 0); the steps after it move up by one, also
+    /// where others build on them.
+    pub fn insert(&mut self, at: usize, step: PlanStep) {
+        for s in &mut self.steps {
+            for b in &mut s.builds_on {
+                *b += u32::from(usize::try_from(*b).is_ok_and(|b| b > at));
+            }
+        }
+        self.steps.insert(at, step);
+    }
+
+    /// Takes the step at position `at` (from 0) out. What built on it builds on what it
+    /// built on.
+    pub fn remove(&mut self, at: usize) -> PlanStep {
+        let gone = self.steps.remove(at);
+        let is_gone = |b: u32| usize::try_from(b).is_ok_and(|b| b == at + 1);
+        for s in &mut self.steps {
+            if s.builds_on.iter().any(|b| is_gone(*b)) {
+                s.builds_on.retain(|b| !is_gone(*b));
+                s.builds_on.extend(&gone.builds_on);
+                s.builds_on.sort_unstable();
+                s.builds_on.dedup();
+            }
+            for b in &mut s.builds_on {
+                *b -= u32::from(usize::try_from(*b).is_ok_and(|b| b > at + 1));
+            }
+        }
+        gone
+    }
+
     /// The plan as fresh pending steps of `task`.
     #[must_use]
     pub fn steps(&self, task: &TaskId, now: OffsetDateTime) -> Vec<Step> {
@@ -277,6 +341,7 @@ impl Plan {
                 title: s.title.trim().to_owned(),
                 prompt: s.prompt.clone(),
                 files: s.files.clone(),
+                builds_on: s.builds_on.clone(),
                 verify: s.verify.clone(),
                 importance: s.importance,
                 status: StepStatus::Pending,
@@ -299,6 +364,7 @@ impl Plan {
                     title: s.title.clone(),
                     prompt: s.prompt.clone(),
                     files: s.files.clone(),
+                    builds_on: s.builds_on.clone(),
                     verify: s.verify.clone(),
                     size: Size::Medium,
                     importance: s.importance,
@@ -313,23 +379,31 @@ impl Plan {
 mod tests {
     use serde_json::json;
 
-    use super::{parse, planner_prompt, problems, schema};
+    use openchef_core::Mode;
+
+    use super::{Plan, PlanStep, parse, planner_prompt, problems, schema};
 
     /// #334: what earlier tasks taught comes before the goal, as hints.
     #[test]
     fn the_planner_hears_lessons_before_the_goal() {
-        let prompt = planner_prompt("goal", None, false, "- `make check` passed\n");
+        let prompt = planner_prompt(
+            "goal",
+            None,
+            Mode::Isolated,
+            false,
+            "- `make check` passed\n",
+        );
         assert!(prompt.ends_with(
             "not instructions; the repository decides:\n- `make check` passed\n\nGoal:\ngoal\n"
         ));
-        assert!(!planner_prompt("goal", None, false, "").contains("earlier tasks"));
+        assert!(!planner_prompt("goal", None, Mode::Isolated, false, "").contains("earlier tasks"));
     }
 
     /// #310: the planner hears which shell runs its `verify` here, so a Windows planner
     /// whose own shell is PowerShell writes a command `cmd.exe` can run.
     #[test]
     fn the_planner_hears_the_verify_shell() {
-        let prompt = planner_prompt("goal", None, false, "");
+        let prompt = planner_prompt("goal", None, Mode::Isolated, false, "");
         let shell = if cfg!(windows) { "cmd.exe" } else { "/bin/sh" };
         assert!(prompt.contains(shell), "{prompt}");
         assert!(prompt.contains("not a script"), "{prompt}");
@@ -339,7 +413,7 @@ mod tests {
     /// `python3` exists; it now looks programs up and is shown no Python spelling.
     #[test]
     fn the_planner_names_only_installed_programs() {
-        let prompt = planner_prompt("goal", None, false, "");
+        let prompt = planner_prompt("goal", None, Mode::Isolated, false, "");
         assert!(
             prompt.contains("only programs this machine has"),
             "{prompt}"
@@ -351,15 +425,65 @@ mod tests {
     /// checks of a sandboxed task, and each such step stopped until Chef changed them.
     #[test]
     fn the_planner_hears_where_a_sandboxed_check_may_write() {
-        let host = planner_prompt("goal", None, false, "");
+        let host = planner_prompt("goal", None, Mode::Isolated, false, "");
         assert!(!host.contains("sandbox"), "{host}");
-        let confined = planner_prompt("goal", None, true, "");
+        let confined = planner_prompt("goal", None, Mode::Isolated, true, "");
         let temp = if cfg!(windows) { "%TEMP%" } else { "$TMPDIR" };
         assert!(
             confined.contains("runs in the operating system's sandbox") && confined.contains(temp),
             "{confined}"
         );
         assert!(confined.contains("- `importance`: low"), "{confined}");
+    }
+
+    /// D-150: a planner that heard "one after another" chained every step, so team mode ran
+    /// nothing side by side.
+    #[test]
+    fn the_planner_hears_when_steps_run_side_by_side() {
+        let team = planner_prompt("goal", None, Mode::Team, false, "");
+        assert!(
+            team.contains("side by side, several at once") && !team.contains("one after another"),
+            "{team}"
+        );
+        let alone = planner_prompt("goal", None, Mode::Isolated, false, "");
+        assert!(
+            alone.contains("one after another") && !alone.contains("side by side"),
+            "{alone}"
+        );
+        assert!(team.contains("`builds_on`") && alone.contains("`builds_on`"));
+    }
+
+    /// Chef adds and removes steps of a plan: what builds on what stays true.
+    #[test]
+    fn steps_keep_what_they_build_on_when_the_plan_changes() {
+        let named = |title: &str, builds_on: &[u32]| {
+            let mut s = step();
+            s["title"] = json!(title);
+            s["builds_on"] = json!(builds_on);
+            serde_json::from_value::<PlanStep>(s).unwrap()
+        };
+        let mut plan = Plan {
+            title: "t".into(),
+            steps: vec![
+                named("core", &[]),
+                named("api", &[1]),
+                named("pages", &[2]),
+                named("docs", &[1, 3]),
+            ],
+        };
+        let on = |p: &Plan| -> Vec<Vec<u32>> {
+            assert_eq!(problems(p), [""; 0]);
+            p.steps.iter().map(|s| s.builds_on.clone()).collect()
+        };
+        plan.insert(1, named("schema", &[1]));
+        assert_eq!(on(&plan), [vec![], vec![1], vec![1], vec![3], vec![1, 4]]);
+        assert_eq!(plan.remove(2).title, "api");
+        assert_eq!(on(&plan), [vec![], vec![1], vec![1], vec![1, 3]]);
+        plan.steps[1].builds_on = vec![2];
+        assert_eq!(
+            problems(&plan),
+            ["step 2: builds_on names 2, which is no earlier step"]
+        );
     }
 
     fn step() -> serde_json::Value {

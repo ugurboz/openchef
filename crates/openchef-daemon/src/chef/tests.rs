@@ -447,6 +447,7 @@ fn a_verified_step_gives_the_retries_back() {
         title: "s".into(),
         prompt: "p".into(),
         files: Vec::new(),
+        builds_on: Vec::new(),
         verify: None,
         importance: openchef_core::Importance::Normal,
         status,
@@ -1737,6 +1738,7 @@ fn digest_is_compact() {
         title: "Add login".into(),
         prompt: "a very long prompt".into(),
         files: Vec::new(),
+        builds_on: Vec::new(),
         verify: None,
         importance: openchef_core::Importance::Normal,
         status: openchef_core::StepStatus::Running,
@@ -1787,6 +1789,7 @@ fn task_view_names_the_plan_approver_and_the_merge() {
         title: "s".into(),
         prompt: "p".into(),
         files: Vec::new(),
+        builds_on: Vec::new(),
         verify: None,
         importance: openchef_core::Importance::Normal,
         status: openchef_core::StepStatus::Running,
@@ -4874,6 +4877,19 @@ async fn the_users_words_are_found_behind_chefs_own() {
         Some("bunu bitir")
     );
     d.rig.chef.stop().await;
+}
+
+/// The digest that carries the user's words says what they are for, before the English work.
+#[test]
+fn a_digest_with_the_users_words_asks_for_their_language() {
+    let ask = "in the language of user_wrote";
+    let ended = serde_json::json!({ "task": "a", "user_wrote": "bunu bitir" });
+    let text = super::digest(&["task a done".into()], false, &[ended], &[], &[]);
+    let (asked, words) = (text.find(ask), text.find("bunu bitir"));
+    assert!(asked.is_some() && asked < words, "{text}");
+    let running = serde_json::json!({ "task": "a" });
+    let text = super::digest(&["heartbeat".into()], false, &[running], &[], &[]);
+    assert!(!text.contains(ask), "{text}");
 }
 
 /// D-126, D-133: Chef's role says it works as Claude Code does, with the user's own setup

@@ -2281,17 +2281,19 @@ async fn a_silent_planner_is_replaced() {
     }
 }
 
-/// A planner that crashes is replaced too; with nobody left the task says why.
+/// A planner that crashes, or whose account lacks the model, is replaced too; with nobody
+/// left the task says why.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_crashed_planner_is_replaced() {
     let e = env().await;
     let s = e.service();
-    e.claude
-        .push([Turn::failing(FailureKind::Crashed, "it broke")]);
-    e.codex
-        .push([Turn::completed(plan_answer(&[("only", "true")]))]);
-    let t = s.pipeline(e.run("plan it"), false).await.unwrap();
-    e.wait_status(&t.id, TaskStatus::AwaitingApproval).await;
+    for kind in [FailureKind::Crashed, FailureKind::NotInPlan] {
+        e.claude.push([Turn::failing(kind, "it broke")]);
+        e.codex
+            .push([Turn::completed(plan_answer(&[("only", "true")]))]);
+        let t = s.pipeline(e.run("plan it"), false).await.unwrap();
+        e.wait_status(&t.id, TaskStatus::AwaitingApproval).await;
+    }
 
     for cli in [&e.claude, &e.codex] {
         cli.push([Turn::failing(FailureKind::Crashed, "it broke")]);
@@ -4037,6 +4039,45 @@ async fn team_runs_overlapping_steps_in_order() {
     stop(&s).await;
 }
 
+/// D-150: a step that needs an earlier one's result waits for it, although they share no
+/// file: seen in plans, a server names its own file and calls the core of another step.
+#[tokio::test(flavor = "multi_thread")]
+async fn team_step_waits_for_what_it_builds_on() {
+    let e = env().await;
+    let s = e.service();
+    let step = |title: &str, builds_on: &[u32]| {
+        serde_json::json!({"title": title, "prompt": format!("Do: {title}"),
+            "files": [format!("{title}.txt")], "builds_on": builds_on,
+            "size": "small", "importance": "low", "reason": "r"})
+    };
+    let plan =
+        serde_json::json!({"title": "Team", "steps": [step("core", &[]), step("server", &[1])]});
+    e.claude.push([Turn::completed(plan.to_string())]);
+    let mut req = e.run("team work");
+    req.mode = Some(openchef_core::Mode::Team);
+    req.importance = Some(openchef_core::Importance::Low);
+    let id = s.pipeline(req, false).await.unwrap().id;
+    e.wait_status(&id, TaskStatus::AwaitingApproval).await;
+    let steps = s.get(&id).await.unwrap().steps;
+    assert_eq!(steps[1].builds_on, [1], "kept with the plan");
+    let saw_core = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let seen = Arc::clone(&saw_core);
+    e.claude.push([
+        Turn::editing("one", |dir: &Path| {
+            std::fs::write(dir.join("core.txt"), "a\n").map_err(|e| e.to_string())
+        }),
+        Turn::editing("two", move |dir: &Path| {
+            let there = worker_step(dir) == 2 && dir.join("core.txt").exists();
+            seen.store(there, std::sync::atomic::Ordering::SeqCst);
+            std::fs::write(dir.join("server.txt"), "b\n").map_err(|e| e.to_string())
+        }),
+    ]);
+    let _approved = s.approve(&id).await.unwrap();
+    e.wait_status(&id, TaskStatus::Done).await;
+    assert!(saw_core.load(std::sync::atomic::Ordering::SeqCst));
+    stop(&s).await;
+}
+
 /// Two steps whose scopes claim to be disjoint edit the same file: the second to
 /// finish conflicts, goes back to its agent with the conflict, and the retry lands.
 #[tokio::test(flavor = "multi_thread")]
@@ -4690,6 +4731,7 @@ async fn audit_fix_step_resumes_after_restart() {
         title: openchef_engine::audit::FIX_TITLE.to_owned(),
         prompt: "Fix F1.".to_owned(),
         files: vec!["a.txt".to_owned()],
+        builds_on: Vec::new(),
         verify: None,
         importance: openchef_core::Importance::High,
         status: openchef_core::StepStatus::Pending,

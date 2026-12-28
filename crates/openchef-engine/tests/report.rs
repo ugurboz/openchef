@@ -215,6 +215,7 @@ fn step(index: u32, title: &str, verify: Option<&str>) -> Step {
         title: title.into(),
         prompt: title.into(),
         files: Vec::new(),
+        builds_on: Vec::new(),
         verify: verify.map(Into::into),
         importance: Importance::Normal,
         status: StepStatus::Pending,

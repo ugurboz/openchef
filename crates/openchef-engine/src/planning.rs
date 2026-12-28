@@ -29,7 +29,8 @@ enum Planned {
         pool: String,
         resets_at: Option<OffsetDateTime>,
     },
-    /// The planner went silent, crashed or kept repeating itself; another pool plans.
+    /// The planner went silent, crashed, kept repeating itself or runs a model its
+    /// account lacks; another pool plans.
     Stuck { pool: String, why: String },
     /// Chef moved planning to this agent, with the model it chose.
     Moved(String, Option<String>),
@@ -43,6 +44,7 @@ pub(crate) fn planning_step(task: &Task, now: OffsetDateTime) -> Step {
         title: "plan".into(),
         prompt: task.prompt.clone(),
         files: Vec::new(),
+        builds_on: Vec::new(),
         verify: None,
         importance: task.importance,
         status: StepStatus::Pending,
@@ -142,7 +144,6 @@ impl Run<'_> {
         ev.agent = Some(agent.name.clone());
         // The label names what runs, not the agent's configured model (#528).
         ev.message = Some(agent.runs());
-        ev.message = Some("planning".into());
         self.publish(ev);
         let mut live = match self.open_session(&a, agent, None, None, 1).await {
             Ok(live) => Some(live),
@@ -211,6 +212,7 @@ impl Run<'_> {
         plan::planner_prompt(
             &self.task.prompt,
             self.task.verify.as_deref(),
+            self.task.mode,
             self.task.backend == openchef_core::Backend::Sandbox,
             &lessons,
         )
@@ -259,11 +261,13 @@ impl Run<'_> {
                         f.kind.as_str(),
                         f.message
                     );
-                    // A CLI that broke off says nothing about the task: another one plans.
-                    // One that answers no interrupt either ends here too.
+                    // A CLI that broke off, or whose account lacks the model, says nothing
+                    // about the task: another one plans. One that answers no interrupt
+                    // either ends here too.
                     if matches!(
                         f.kind,
-                        FailureKind::Crashed
+                        FailureKind::NotInPlan
+                            | FailureKind::Crashed
                             | FailureKind::Protocol
                             | FailureKind::Interrupted
                             | FailureKind::Timeout
