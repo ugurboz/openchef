@@ -178,6 +178,15 @@ step, review or council plan and is never Chef, and what runs on it finishes. Ch
 another CLI before its next turn. A task you pinned to that CLI waits for you. It stays off
 until you turn it on again (`[clis] off` in `config.toml`).
 
+#### Steps side by side
+
+Steps run one after another unless you choose team mode: `ctrl+t`, or `/mode team`. New
+pipelines are then planned so that independent parts are steps of their own, and those run
+at the same time, each in its own worktree and, when a CLI is busy, on another one. A step
+waits for the steps whose results it uses and for those that change the same files; the plan
+box names them in its `after` line. It saves time only when the work has independent parts. In
+return more agents run at once.
+
 ### 4. The result
 
 With the default `[chef] merge = "auto"`, Chef merges finished, verified work into your
