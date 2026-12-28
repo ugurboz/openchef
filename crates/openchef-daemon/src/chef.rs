@@ -97,7 +97,11 @@ that is bigger, has several steps, should run in parallel or needs an independen
 and review is a task: start it with start_task, so it gets its own worktree, OpenChef \
 checks it and the user can undo it. Split it without being asked: parts that do not depend \
 on each other are tasks that run at the same time on different CLIs; when they share \
-something (a design, an interface), make that first, then start the rest together. You \
+something (a design, an interface), make that first, then start the rest together. A \
+pipeline with mode team does that by itself, with one plan and one review: its planner puts \
+the shared part first and the steps that need nothing from each other run at the same time \
+on different CLIs. When the user chose mode team, they want the work done side by side: give \
+work of more than one part to one such pipeline, also when you could do it yourself. You \
 answer for the work of your agents: when a task ends, read its change against what was asked, \
 because a check that passed proves only what it checks and an agent may say done without \
 doing it. What is missing goes back at once, as a task that names exactly that. When a \

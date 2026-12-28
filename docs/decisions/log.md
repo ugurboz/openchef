@@ -935,7 +935,7 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   even by `retry`: a person who wants more debate raises the limit.
 
 ## D-041 — Team mode: scope-derived dependencies, worker tasks, a stateless merge queue
-*2026-11-28 · R5.5*
+*2026-11-28 · R5.5 · amended by D-150*
 
 - **Context:** §8.1 `team` mode (independent steps in parallel, a merge queue) and
   `openchef merge`. Go never had team mode; nothing to port. The engine drives one task
@@ -3572,3 +3572,26 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   each step costs its whole session. The same job then cost 0.68 million (the first run).
 - **Consequences:** Chef sees a step's result at the next heartbeat (5 minutes, 15 on a
   yellow pool) or at the end of the task, not at once.
+
+## D-150 — Team mode really runs side by side
+*2026-12-28 · maintainer · amends D-041, D-108*
+
+- **Context:** the user turned the parallel mode on and expected parallel work. No live job
+  had used it, and it could not have helped. The planner was told that its steps run one
+  after another, so it wrote a chain. Two steps with different files started together even
+  when one needed the other's code, because only shared files made a step wait. And Chef
+  picks one model for a pipeline: with that CLI full, every other step waited for it.
+- **Options for what waits for what:** (a) the planner names, in `files`, a file of the step
+  it needs; (b) each step says which earlier steps it builds on, beside the overlap rule.
+- **Challenge:** D-041 turned declared dependencies down as a schema change that a planner
+  must get right. (a) avoids the change, but the same list tells the agent where to work and
+  the auditor what the step's scope was. With (b) a forgotten entry falls back to what
+  happened before: the step's check fails and it runs again on the joined work.
+- **Decision:** (b): `builds_on` in the plan and in `steps` (migration 0029), added to the
+  overlap rule. The planner of a team task hears that steps run side by side and how to
+  divide the work. A step of a team task whose CLI is full goes to another CLI when the pick
+  was Chef's; the user's own pin still holds. Chef gives work of several parts to one
+  pipeline when the user chose team mode.
+- **Consequences:** plans of older versions have no `builds_on` and behave as before. Chef's
+  `add_step` and `remove_step` renumber it. The plan box shows what a step waits for in team
+  mode only.

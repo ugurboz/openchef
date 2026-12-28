@@ -100,6 +100,7 @@ fn new_run_task() -> (Task, Vec<Step>) {
         title: "add rate limiting".to_owned(),
         prompt: "add rate limiting".to_owned(),
         files: vec!["api/**".to_owned()],
+        builds_on: Vec::new(),
         verify: Some("cargo test".to_owned()),
         importance: Importance::Normal,
         status: StepStatus::Pending,

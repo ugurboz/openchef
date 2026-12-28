@@ -899,6 +899,10 @@ pub fn plan_lines(p: &PlanResult) -> Vec<String> {
         if !s.files.is_empty() {
             out.push(format!("   files   {}", s.files.join(", ")));
         }
+        if p.task.mode == "team" && !s.builds_on.is_empty() {
+            let after: Vec<String> = s.builds_on.iter().map(u32::to_string).collect();
+            out.push(format!("   after   step {}", after.join(", ")));
+        }
         if let Some(v) = &s.verify {
             out.push(format!("   verify  {v}"));
         }

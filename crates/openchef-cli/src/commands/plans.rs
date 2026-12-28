@@ -110,6 +110,10 @@ pub(crate) fn text(p: &PlanResult) -> String {
         if !s.files.is_empty() {
             let _w = writeln!(out, "     files: {}", s.files.join(", "));
         }
+        if t.mode == "team" && !s.builds_on.is_empty() {
+            let after: Vec<String> = s.builds_on.iter().map(u32::to_string).collect();
+            let _w = writeln!(out, "     after: step {}", after.join(", "));
+        }
     }
     let open: Vec<&openchef_api::FindingWire> =
         super::tasks::latest_findings(&p.findings, 0, "council")
