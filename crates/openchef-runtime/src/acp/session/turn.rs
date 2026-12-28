@@ -383,13 +383,10 @@ fn failure_of(e: &linerpc::Error, stopped: Option<&str>) -> (Option<FailureKind>
     match e {
         E::Closed { .. } | E::Write { .. } => (
             Some(FailureKind::Crashed),
-            format!(
-                "session/prompt: {}",
-                stopped.map_or_else(|| e.to_string(), str::to_owned)
-            ),
+            stopped.map_or_else(|| e.to_string(), |why| format!("session/prompt: {why}")),
         ),
-        E::Decode { .. } => (Some(FailureKind::Protocol), format!("session/prompt: {e}")),
-        E::Rpc { .. } | E::Cancelled { .. } => (None, format!("session/prompt: {e}")),
+        E::Decode { .. } => (Some(FailureKind::Protocol), e.to_string()),
+        E::Rpc { .. } | E::Cancelled { .. } => (None, e.to_string()),
     }
 }
 
@@ -411,6 +408,8 @@ mod tests {
             message: "missing field".into(),
         };
         let closed = linerpc::Error::Closed { method: method() };
+        // The error names the method itself: `session/prompt: session/prompt: …` was seen.
+        assert_eq!(failure_of(&closed, None).1, closed.to_string());
         assert_eq!(failure_of(&write, None).0, Some(FailureKind::Crashed));
         assert_eq!(failure_of(&decode, None).0, Some(FailureKind::Protocol));
         assert_eq!(

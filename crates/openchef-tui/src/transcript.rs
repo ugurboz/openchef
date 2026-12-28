@@ -3,8 +3,8 @@
 
 use std::collections::BTreeSet;
 
-use openchef_core::text::short_sha;
 pub use openchef_core::text::{first_line, sanitize};
+use openchef_core::text::{reason, short_sha};
 use openchef_engine::{Event, EventKind};
 use openchef_runtime::{EventBody, ToolCall};
 use ratatui::style::{Color, Modifier, Style};
@@ -28,6 +28,8 @@ pub struct Transcript {
     /// The attempts of reviewers, critics, arbiters and auditors: their text is the
     /// structured answer the outcome line sums up, so it is not shown (#175).
     debaters: BTreeSet<i64>,
+    /// Why the agent or its step stopped, as shown last.
+    told: String,
 }
 
 fn dim() -> Style {
@@ -187,18 +189,20 @@ impl Transcript {
                 None => 0,
             },
             EventKind::AttemptEnded if status == "succeeded" => 0,
-            EventKind::AttemptEnded => self.text(
-                &format!("  agent {agent} stopped: {}", first_line(msg, MESSAGE)),
-                bold(crate::view::WARN),
-            ),
+            EventKind::AttemptEnded => {
+                self.told = first_line(msg, MESSAGE);
+                let stopped = format!("  agent {agent} stopped: {}", self.told);
+                self.text(&stopped, bold(crate::view::WARN))
+            }
             EventKind::StepFinished if status == "verified" => self.text(
                 &format!("  ✓ step {step} done ({})", short_sha(msg)),
                 Style::new().fg(Color::Green),
             ),
-            EventKind::StepFinished => self.text(
-                &format!("  ✗ step {step} failed: {}", first_line(msg, MESSAGE)),
-                Style::new().fg(Color::Red),
-            ),
+            EventKind::StepFinished => {
+                let why = reason(&mut self.told, &first_line(msg, MESSAGE));
+                let failed = format!("  ✗ step {step} failed{why}");
+                self.text(&failed, Style::new().fg(Color::Red))
+            }
             EventKind::Notice => self.text(&format!("  · {}", first_line(msg, MESSAGE)), dim()),
             // Approval events carry the request itself, not a message.
             EventKind::ApprovalRequested => self.requested(ev, agent, msg),
@@ -300,6 +304,9 @@ impl Transcript {
     }
 
     fn status(&mut self, status: &str, msg: &str) -> usize {
+        if status == "running" {
+            self.told.clear();
+        }
         let (text, style) = match status {
             "running" if msg.is_empty() || msg == "created" => return 0,
             "running" => (format!("◆ running ({msg})"), dim()),
@@ -313,8 +320,14 @@ impl Transcript {
                 format!("⏸ {}: {msg}", openchef_api::wait_label(msg)),
                 bold(crate::view::WARN),
             ),
-            "needs_attention" => (format!("! needs attention: {msg}"), bold(Color::Red)),
-            "failed" => (format!("✖ failed: {msg}"), bold(Color::Red)),
+            "needs_attention" => (
+                format!("! needs attention{}", reason(&mut self.told, msg)),
+                bold(Color::Red),
+            ),
+            "failed" => (
+                format!("✖ failed{}", reason(&mut self.told, msg)),
+                bold(Color::Red),
+            ),
             "cancelled" => ("✖ cancelled".to_owned(), bold(Color::Red)),
             other => (format!("◆ {other}"), dim()),
         };
