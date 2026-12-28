@@ -57,15 +57,15 @@ impl Actor {
                 }
             }
             "tool_call" | "tool_call_update" => {
+                let known = t.calls.entry(u.tool_call_id.clone()).or_default();
+                known.learn(u);
+                u = known.clone();
                 if cursor_cli {
-                    let known = t.calls.entry(u.tool_call_id.clone()).or_default();
-                    cli::merge(known, u);
-                    u = known.clone();
                     cli::describe(&mut u);
-                    if cli::is_waiting(&u) {
-                        t.text.clear();
-                        return; // reported once it says what it does
-                    }
+                }
+                if u.is_waiting() {
+                    t.text.clear();
+                    return; // reported once it says what it does
                 }
                 // A tool call is reported once; agent text before it is not the answer.
                 if !u.tool_call_id.is_empty() && t.tools.insert(u.tool_call_id.clone()) {

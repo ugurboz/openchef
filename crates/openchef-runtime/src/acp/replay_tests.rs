@@ -424,6 +424,61 @@ async fn a_refusal_that_ends_the_turn_is_told_and_the_turn_goes_on() {
     ));
 }
 
+/// OpenCode announces a command with only its folder and says which one it is in the next
+/// update. Reported at the announcement, different commands looked like one command
+/// repeated, and the loop check stopped the agent.
+#[tokio::test]
+async fn an_announced_call_is_reported_once_it_says_what_it_does() {
+    let mut actor = opencode();
+    let generation = actor.attach_detached();
+    let mut rx = actor.open_turn(generation, None);
+    let turn = actor.turn_id().unwrap();
+    let update = |actor: &mut Actor, u: Value| {
+        actor.on_update(
+            generation,
+            &serde_json::json!({ "sessionId": "ses", "update": u }),
+        );
+    };
+    let commands = ["git status", "ls", "npm test"];
+    for id in commands {
+        update(
+            &mut actor,
+            serde_json::json!({ "sessionUpdate": "tool_call", "toolCallId": id, "title": "shell",
+                "name": "shell", "kind": "execute", "status": "pending",
+                "rawInput": { "cwd": "/w" } }),
+        );
+    }
+    for id in commands {
+        update(
+            &mut actor,
+            serde_json::json!({ "sessionUpdate": "tool_call_update", "toolCallId": id,
+                "title": id, "kind": "execute", "status": "in_progress",
+                "rawInput": { "command": id, "cwd": "/w" } }),
+        );
+        update(
+            &mut actor,
+            serde_json::json!({ "sessionUpdate": "tool_call_update", "toolCallId": id,
+                "status": "completed" }),
+        );
+    }
+    let done: PromptResult =
+        serde_json::from_value(serde_json::json!({"stopReason": "end_turn"})).unwrap();
+    actor.prompt_done(turn, Prompted::Answered(done));
+    let calls: Vec<_> = collect(&mut rx)
+        .await
+        .into_iter()
+        .filter_map(|e| match e.body {
+            EventBody::ToolCall(c) => Some(c),
+            _ => None,
+        })
+        .collect();
+    let said: Vec<_> = calls.iter().map(|c| c.input["command"].as_str()).collect();
+    assert_eq!(said, commands.map(Some));
+    assert!(calls.iter().all(|c| c.name == "Bash"), "{calls:?}");
+    let signatures: std::collections::HashSet<_> = calls.iter().map(|c| &c.signature).collect();
+    assert_eq!(signatures.len(), commands.len());
+}
+
 /// D-093: OpenCode reports the session's cost in `usage_update`; a turn's cost is what
 /// it added, so an API pool's budget counts it once.
 #[tokio::test]
