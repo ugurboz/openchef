@@ -30,7 +30,7 @@ mod socket {
         CODE_NOT_INITIALIZED, CODE_VERSION_MISMATCH, Client, InitializeParams, METHOD_INITIALIZE,
         METHOD_STATUS,
     };
-    use openchef_runtime::linerpc::{self, CODE_METHOD_NOT_FOUND};
+    use openchef_runtime::linerpc;
     use serde_json::{Value, json};
 
     use std::collections::HashMap;
@@ -273,8 +273,13 @@ mod socket {
             .unwrap();
         assert_eq!(n.method, "test/notified");
         match c.call::<Value>("nope", Value::Null).await {
-            Err(openchef_api::Error::Rpc(linerpc::Error::Rpc { error, .. })) => {
-                assert_eq!(error.code, CODE_METHOD_NOT_FOUND);
+            // After an update an old daemon may still run: the user learns what to do.
+            Err(e @ openchef_api::Error::UnknownMethod(_)) => {
+                let said = e.to_string();
+                assert!(
+                    said.contains("\"nope\"") && said.contains("openchef daemon stop"),
+                    "{said}"
+                );
             }
             other => panic!("unknown method = {other:?}"),
         }
