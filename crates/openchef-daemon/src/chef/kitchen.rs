@@ -45,6 +45,16 @@ impl Kitchen for DaemonKitchen {
         self.tools.heard(acting);
     }
 
+    fn ask_move(
+        &self,
+        conversation: i64,
+        question: String,
+        cancel: tokio_util::sync::CancellationToken,
+    ) -> BoxFuture<'static, Option<bool>> {
+        let tools = Arc::clone(&self.tools);
+        Box::pin(async move { tools.ask_move(conversation, question, cancel).await })
+    }
+
     fn turn_begins(&self) {
         self.tools.copies().begins();
     }

@@ -370,6 +370,16 @@ pub(crate) trait Kitchen: Send + Sync + 'static {
     fn moved(&self, kind: ChefMoveKind, from: &Agent, to: &Agent, why: &str);
     /// The next cheaper model on `agent`'s pool that may be Chef (D-063).
     fn cheaper(&self, agent: &Agent) -> Option<Agent>;
+    /// Asks the user in `conversation` whether Chef may change its agent during work
+    /// (D-155): `Some(true)` for now, `Some(false)` for later, `None` when nobody answered.
+    fn ask_move(
+        &self,
+        _conversation: i64,
+        _question: String,
+        _cancel: CancellationToken,
+    ) -> BoxFuture<'static, Option<bool>> {
+        Box::pin(async { None })
+    }
 }
 
 /// The last tool calls per task, oldest first.
@@ -494,6 +504,8 @@ enum Command {
     Moved(crate::chat::Said),
     /// The user chose Chef's runtime: the next turn checks where Chef should work.
     Recheck,
+    /// The user's answer to whether Chef may move to this agent now ([`Kitchen::ask_move`]).
+    MoveAnswered(Agent, Option<bool>),
     /// What a call with this key did in the turn under way, or in the failed turns it
     /// retries.
     Ran(String, oneshot::Sender<Option<String>>),
@@ -677,6 +689,9 @@ impl Chef {
             untold: Vec::new(),
             telling: Vec::new(),
             attempts: BTreeMap::new(),
+            working: BTreeSet::new(),
+            question: None,
+            me: tx.downgrade(),
             deciding: BTreeMap::new(),
             stalled: BTreeSet::new(),
             user_waits: waits::UserWaits::default(),

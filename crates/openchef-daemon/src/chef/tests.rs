@@ -45,7 +45,13 @@ struct TestKitchen {
     briefs: Arc<Mutex<Vec<Vec<i64>>>>,
     /// The conversation every task was started from.
     home: Arc<Mutex<Option<i64>>>,
+    /// What the user was asked about a move, and whether the question still stands (D-155).
+    questions: Questions,
+    /// Their answer, once given.
+    move_now: Arc<Mutex<Option<bool>>>,
 }
+
+type Questions = Arc<Mutex<Vec<(i64, String, tokio_util::sync::CancellationToken)>>>;
 
 fn chef_agent(name: &str, pool: &str) -> Agent {
     Agent {
@@ -94,6 +100,27 @@ impl Kitchen for TestKitchen {
             name: "cheap".into(),
             model: Some("sonnet".into()),
             ..agent.clone()
+        })
+    }
+
+    fn ask_move(
+        &self,
+        conversation: i64,
+        question: String,
+        cancel: tokio_util::sync::CancellationToken,
+    ) -> BoxFuture<'static, Option<bool>> {
+        let entry = (conversation, question, cancel.clone());
+        self.questions.lock().unwrap().push(entry);
+        let answer = Arc::clone(&self.move_now);
+        Box::pin(async move {
+            while !cancel.is_cancelled() {
+                let given = answer.lock().unwrap().take();
+                if given.is_some() {
+                    return given;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            None
         })
     }
 
@@ -193,6 +220,8 @@ struct Rig {
     specs: Arc<Mutex<Vec<Option<std::path::PathBuf>>>>,
     briefs: Arc<Mutex<Vec<Vec<i64>>>>,
     home: Arc<Mutex<Option<i64>>>,
+    questions: Questions,
+    move_now: Arc<Mutex<Option<bool>>>,
     task: TaskId,
 }
 
@@ -217,7 +246,11 @@ fn rig(settings: Settings) -> Rig {
     let specs = Arc::new(Mutex::new(Vec::new()));
     let briefs = Arc::new(Mutex::new(Vec::new()));
     let home = Arc::new(Mutex::new(None));
+    let questions = Questions::default();
+    let move_now = Arc::new(Mutex::new(None));
     let kitchen = TestKitchen {
+        questions: Arc::clone(&questions),
+        move_now: Arc::clone(&move_now),
         home: Arc::clone(&home),
         specs: Arc::clone(&specs),
         briefs: Arc::clone(&briefs),
@@ -251,6 +284,8 @@ fn rig(settings: Settings) -> Rig {
         specs,
         briefs,
         home,
+        questions,
+        move_now,
         task: TaskId::generate().unwrap(),
     }
 }
@@ -295,6 +330,14 @@ impl Rig {
         ev.step = Some(1);
         ev.attempt = attempt;
         ChefTap(self.chef.clone()).publish(ev);
+    }
+
+    /// Waits until Chef's own line `line` was said.
+    async fn until_told(&self, line: &str) {
+        self.until(line, |_| {
+            self.told.lock().unwrap().iter().any(|(_, t)| t == line)
+        })
+        .await;
     }
 
     async fn until(&self, what: &str, mut ok: impl FnMut(&Status) -> bool) -> Status {
@@ -1377,6 +1420,124 @@ async fn the_ladder_lowers_effort_then_model_and_comes_back() {
             (ChefMoveKind::BackHome, "chef".into()),
         ]
     );
+    r.chef.stop().await;
+}
+
+impl Rig {
+    /// The user writes and Chef answers: the agent it did so on.
+    async fn talks(&self, turn: u32) -> String {
+        self.chef.said(said(41, 4, "/p", "go on")).await;
+        let s = self.until("a turn", |s| s.turns >= turn && s.state == "idle");
+        s.await.agent.unwrap().name
+    }
+
+    /// The questions about a move that still stand.
+    fn open_questions(&self) -> Vec<String> {
+        let asked = self.questions.lock().unwrap();
+        let open = asked.iter().filter(|(_, _, c)| !c.is_cancelled());
+        open.map(|(_, text, _)| text.clone()).collect()
+    }
+}
+
+/// D-155: with work in hand Chef leaves its session only with the user's yes, and asks
+/// once.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_move_during_work_waits_for_the_users_yes() {
+    let r = rig(settings(600, 600));
+    r.fake
+        .push((0..6).map(|i| Turn::completed(format!("t{i}"))));
+    assert_eq!(r.talks(1).await, "chef");
+    r.ends("running");
+    *r.room.lock().unwrap() = (Health::Green, 0.05);
+    assert_eq!(r.talks(2).await, "chef");
+    assert_eq!(r.talks(3).await, "chef");
+    assert_eq!(
+        r.open_questions(),
+        [
+            "Move Chef from claude · opus to claude · sonnet now, with work in hand?\n\
+            claude-max has 5 % left. A new session reads the work again, which costs quota. \
+            Until you answer, Chef stays on claude · opus."
+        ]
+    );
+    *r.move_now.lock().unwrap() = Some(true);
+    r.until_told("I move to claude · sonnet with my next step.")
+        .await;
+    assert_eq!(r.talks(4).await, "cheap");
+    assert_eq!(r.open_questions(), Vec::<String>::new());
+    r.chef.stop().await;
+}
+
+/// D-155: put off, Chef tells how the work ended on its own model and moves after that,
+/// without asking again.
+#[tokio::test(flavor = "multi_thread")]
+async fn without_a_yes_chef_moves_when_the_work_is_done() {
+    let r = rig(settings(600, 600));
+    r.fake
+        .push((0..6).map(|i| Turn::completed(format!("t{i}"))));
+    assert_eq!(r.talks(1).await, "chef");
+    r.ends("running");
+    *r.room.lock().unwrap() = (Health::Green, 0.05);
+    *r.move_now.lock().unwrap() = Some(false);
+    assert_eq!(r.talks(2).await, "chef");
+    r.until_told("I change my model when this work is done.")
+        .await;
+    *r.home.lock().unwrap() = Some(4);
+    r.ends("done");
+    // The outcome was only noted, so Chef is asked to tell it: still the same work.
+    let s = r.until("told", |s| s.turns == 4 && s.state == "idle");
+    assert_eq!(s.await.agent.unwrap().name, "chef");
+    assert_eq!(r.talks(5).await, "cheap");
+    assert_eq!(r.questions.lock().unwrap().len(), 1);
+    r.chef.stop().await;
+}
+
+/// D-155: a choice on the screen asks at once, also a second time, and a question nobody
+/// needs any more goes away.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_choice_on_the_screen_asks_at_once() {
+    let r = rig(settings(600, 600));
+    r.fake
+        .push((0..6).map(|i| Turn::completed(format!("t{i}"))));
+    assert_eq!(r.talks(1).await, "chef");
+    r.ends("running");
+    let home = r.agent.lock().unwrap().clone();
+    *r.agent.lock().unwrap() = chef_agent("gpt", "chatgpt");
+    r.chef.recheck().await;
+    r.chef.status().await;
+    assert_eq!(r.open_questions().len(), 1);
+    *r.agent.lock().unwrap() = home;
+    r.chef.recheck().await;
+    r.chef.status().await;
+    assert_eq!(r.open_questions(), Vec::<String>::new());
+    *r.agent.lock().unwrap() = chef_agent("gpt", "chatgpt");
+    r.chef.recheck().await;
+    r.chef.status().await;
+    *r.move_now.lock().unwrap() = Some(false);
+    r.until_told("I change my model when this work is done.")
+        .await;
+    r.chef.recheck().await;
+    r.chef.status().await;
+    assert_eq!(r.open_questions().len(), 1, "chosen again: asked again");
+    assert_eq!(r.chef.status().await.turns, 1, "no turn for any of it");
+    r.chef.stop().await;
+}
+
+/// D-155: a pool that runs out moves Chef during work without a yes, and takes the
+/// question back.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_empty_pool_does_not_wait_for_a_yes() {
+    let r = rig(settings(600, 600));
+    r.fake
+        .push((0..6).map(|i| Turn::completed(format!("t{i}"))));
+    assert_eq!(r.talks(1).await, "chef");
+    r.ends("running");
+    *r.room.lock().unwrap() = (Health::Green, 0.05);
+    assert_eq!(r.talks(2).await, "chef");
+    assert_eq!(r.open_questions().len(), 1);
+    *r.heir.lock().unwrap() = Ok(chef_agent("gem", "gemini"));
+    *r.empty.lock().unwrap() = Some("claude-max".into());
+    assert_eq!(r.talks(3).await, "gem");
+    assert_eq!(r.open_questions(), Vec::<String>::new());
     r.chef.stop().await;
 }
 

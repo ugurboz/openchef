@@ -20,12 +20,13 @@ pub(super) fn triggers(ev: &Event) -> bool {
         // Requests and decisions: Chef decides its own (D-046) and tells the user
         // about theirs (#172).
         | EventKind::ApprovalRequested
-        | EventKind::ApprovalDecided => true,
+        | EventKind::ApprovalDecided
+        // Which tasks are under way (D-155); only some wake Chef.
+        | EventKind::TaskStatus => true,
         EventKind::Agent => matches!(
             ev.runtime.as_ref().map(|r| &r.body),
             Some(EventBody::ToolCall(_))
         ),
-        EventKind::TaskStatus => wakes(ev) || ends(ev),
         // A CLI ran another model than Chef chose (D-097, #497 c).
         EventKind::Notice => model_swap(ev).is_some(),
         // A step that begins or ends asks nothing of Chef, and a turn reads its whole
@@ -98,6 +99,29 @@ pub(super) struct Taken {
     ended: BTreeSet<String>,
 }
 
+/// The question whether Chef may leave its session for `to` while work is in hand
+/// (D-155). Dropped, it goes from the user's screen.
+pub(super) struct MoveQuestion {
+    to: Agent,
+    conversation: i64,
+    cancel: CancellationToken,
+    /// Settled, and whether with a yes.
+    now: Option<bool>,
+}
+
+impl Drop for MoveQuestion {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+    }
+}
+
+/// The agent Chef should be on instead of its session's.
+struct Wanted {
+    home: Agent,
+    to: Agent,
+    why: String,
+}
+
 /// The heartbeat's trigger: it has its own clock.
 const HEARTBEAT: &str = "heartbeat";
 
@@ -167,6 +191,13 @@ pub(super) struct Actor {
     pub(super) asked_to_tell: BTreeSet<String>,
     /// Running attempts: their task, where they belong (`task step N`) and their agent.
     pub(super) attempts: BTreeMap<i64, (String, String, String)>,
+    /// The tasks under way: planned, waiting for their approval or for quota, running or
+    /// reviewed.
+    pub(super) working: BTreeSet<String>,
+    /// What the user is asked, or was, about a move (D-155).
+    pub(super) question: Option<MoveQuestion>,
+    /// The way back to this actor for what it waits for elsewhere.
+    pub(super) me: mpsc::WeakSender<Command>,
     /// Requests waiting for a decision: their task, agent and expiry. An attempt whose
     /// agent waits for one is not stalled (#206).
     pub(super) deciding: BTreeMap<i64, (String, String, time::OffsetDateTime)>,
@@ -260,7 +291,9 @@ impl Actor {
                         self.rechecked = None;
                         // A Chef waiting for an agent looks again now.
                         self.wait_until = self.wait_until.map(|_| Instant::now());
+                        self.chosen_anew();
                     }
+                    Some(Command::MoveAnswered(to, now)) => self.move_answered(&to, now),
                     Some(Command::Ran(key, reply)) => {
                         drop(reply.send(self.acted.get(&key).cloned()));
                     }
@@ -395,14 +428,20 @@ impl Actor {
             ev.task,
             ev.step.map_or_else(|| "?".to_owned(), |s| s.to_string())
         );
-        if ev.kind == EventKind::TaskStatus && ends(ev) {
-            self.forget_attempts(&ev.task.to_string());
+        if ev.kind == EventKind::TaskStatus {
+            if ends(ev) {
+                self.forget_attempts(&ev.task.to_string());
+                self.working.remove(ev.task.as_str());
+            } else {
+                self.working.insert(ev.task.to_string());
+            }
         }
         match ev.kind {
             EventKind::AttemptStarted => {
                 if let Some(a) = ev.attempt {
                     self.work_began();
                     let agent = ev.agent.clone().unwrap_or_default();
+                    self.working.insert(ev.task.to_string());
                     self.attempts.insert(a, (ev.task.to_string(), place, agent));
                 }
             }
@@ -948,10 +987,113 @@ impl Actor {
         Ok(agent)
     }
 
+    /// Whether work is in hand: a task is under way, or the user has not heard yet how one
+    /// ended.
+    fn at_work(&self) -> bool {
+        !(self.working.is_empty()
+            && self.attempts.is_empty()
+            && self.ended.is_empty()
+            && self.untold.is_empty()
+            && self.telling.is_empty())
+    }
+
+    /// The agent Chef should be on now when it is another one than its session's: the
+    /// router's pick on the ladder's step, once its pool is above the reserve (R7.C1b).
+    fn wanted(&mut self) -> Option<Wanted> {
+        let home = self.kitchen.agent().ok()?;
+        let to = self.desired(&home);
+        // Thinking less is not worth a new session, which reads everything anew: the next
+        // one that opens anyway does (D-149).
+        let only_effort = self.agent.as_ref() == Some(&home) && to.model == home.model;
+        if self.agent.as_ref() == Some(&to) || only_effort {
+            return None;
+        }
+        let same_pool = self.agent.as_ref().is_some_and(|a| a.pool == to.pool);
+        let (_, free) = self.kitchen.room(&to.pool);
+        if !same_pool && free <= self.settings.reserve {
+            return None;
+        }
+        let why = format!("{} has {:.0} % left", to.pool, free * 100.0);
+        Some(Wanted { home, to, why })
+    }
+
+    /// Whether Chef may leave its session for the agent wanted. With work in hand only
+    /// the user's yes allows it, because the new session reads everything again (D-155):
+    /// they are asked once, and Chef stays until the work is done or they say yes.
+    fn may_move(&mut self, w: &Wanted) -> bool {
+        if !self.at_work() {
+            return true;
+        }
+        if let Some(q) = self.question.as_ref().filter(|q| q.to == w.to) {
+            return q.now == Some(true);
+        }
+        self.question = None;
+        // Work nobody talks about has nobody to ask.
+        let (Some(conversation), Some(from)) = (self.conversation(), &self.agent) else {
+            return false;
+        };
+        let text = format!(
+            "Move Chef from {from} to {} now, with work in hand?\n{}. A new session reads the \
+             work again, which costs quota. Until you answer, Chef stays on {from}.",
+            w.to.runs(),
+            w.why,
+            from = from.runs(),
+        );
+        let cancel = CancellationToken::new();
+        let asked = self.kitchen.ask_move(conversation, text, cancel.clone());
+        let (to, me) = (w.to.clone(), self.me.clone());
+        self.question = Some(MoveQuestion {
+            to: to.clone(),
+            conversation,
+            cancel,
+            now: None,
+        });
+        drop(tokio::spawn(async move {
+            let now = asked.await;
+            if let Some(me) = me.upgrade() {
+                // A stopped actor moves nowhere.
+                let _sent = me.send(Command::MoveAnswered(to, now)).await;
+            }
+        }));
+        false
+    }
+
+    /// The user chose where Chef works: with work in hand they are asked right away, also
+    /// about a move they put off before, and not only at Chef's next turn.
+    fn chosen_anew(&mut self) {
+        if self.question.as_ref().is_some_and(|q| q.now.is_some()) {
+            self.question = None;
+        }
+        let open = self.busy || self.session.is_some();
+        let off = |a: &Agent| self.kitchen.turned_off(a);
+        if !open || !self.at_work() || self.agent.as_ref().is_some_and(off) {
+            return;
+        }
+        match self.wanted() {
+            // It opens the question; the move itself is the next turn's.
+            Some(w) => drop(self.may_move(&w)),
+            None => self.question = None,
+        }
+    }
+
+    /// The question about a move was settled; one asked before a newer one is not heard.
+    fn move_answered(&mut self, to: &Agent, now: Option<bool>) {
+        let Some(q) = self.question.as_mut().filter(|q| q.to == *to) else {
+            return;
+        };
+        q.now = Some(now == Some(true));
+        let line = match now {
+            Some(true) => format!("I move to {} with my next step.", to.runs()),
+            Some(false) => "I change my model when this work is done.".to_owned(),
+            None => return,
+        };
+        self.rechecked = None;
+        self.kitchen.announce(q.conversation, line);
+    }
+
     /// The agent Chef should move to before this turn, checked at most every
-    /// `recheck`: the router's pick for Chef now when it differs from the session's
-    /// agent and its pool is above the reserve (R7.C1b). After a quota switch this is
-    /// how Chef returns home once the home pool has reset.
+    /// `recheck`. After a quota switch this is how Chef returns home once the home pool
+    /// has reset.
     pub(super) fn move_to(&mut self) -> Option<(Agent, Opening)> {
         let now = Instant::now();
         if self
@@ -961,20 +1103,18 @@ impl Actor {
             return None;
         }
         self.rechecked = Some(now);
-        let home = self.kitchen.agent().ok()?;
-        let agent = self.desired(&home);
-        // Thinking less is not worth a new session, which reads everything anew: the next
-        // one that opens anyway does (D-149).
-        let only_effort = self.agent.as_ref() == Some(&home) && agent.model == home.model;
-        if self.agent.as_ref() == Some(&agent) || only_effort {
+        let Some(wanted) = self.wanted() else {
+            self.question = None;
+            return None;
+        };
+        if !self.may_move(&wanted) {
             return None;
         }
-        let same_pool = self.agent.as_ref().is_some_and(|a| a.pool == agent.pool);
-        let (_, free) = self.kitchen.room(&agent.pool);
-        if !same_pool && free <= self.settings.reserve {
-            return None;
-        }
-        let why = format!("{} has {:.0} % left", agent.pool, free * 100.0);
+        let Wanted {
+            home,
+            to: agent,
+            why,
+        } = wanted;
         let from = self.agent.clone();
         self.heir = None;
         if agent == home {
@@ -1026,6 +1166,7 @@ impl Actor {
 
     /// Chef works on `agent` from this turn on; the router keeps its pool's reserve.
     pub(super) fn switch(&mut self, agent: Agent) {
+        self.question = None;
         self.kitchen.chef_pool(Some(agent.pool.clone()));
         self.agent = Some(agent);
         self.status.agent.clone_from(&self.agent);
@@ -1239,6 +1380,10 @@ impl Actor {
             self.summary = Some(s);
         }
         self.status.state = idle();
+        if !self.at_work() {
+            // It moves by itself now, before its next turn.
+            self.question = None;
+        }
     }
 }
 
