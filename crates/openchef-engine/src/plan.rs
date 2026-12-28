@@ -117,7 +117,9 @@ const SIDE_BY_SIDE: &str = "- The steps run side by side, several at once on dif
      and the earlier steps that name one of its `files` are finished, and its work is then \
      joined with theirs. Plan for it: put what several steps need (the data model, an \
      interface, shared helpers) into one early step, then divide the rest by files, each step \
-     with its own tests, so that no two of them change the same file. Name every file in \
+     with its own tests, so that no two of them change the same file. When a step uses \
+     something another one writes at the same time, give its exact name and parameters in \
+     both prompts: neither agent sees the other's work. Name every file in \
      `files`: a step without any waits for all the others. Never chain steps that could run \
      at the same time.\n";
 
@@ -451,6 +453,8 @@ mod tests {
             "{alone}"
         );
         assert!(team.contains("`builds_on`") && alone.contains("`builds_on`"));
+        // Seen live: one step called `run_server`, the other had written `serve`.
+        assert!(team.contains("exact name and parameters in both prompts"));
     }
 
     /// Chef adds and removes steps of a plan: what builds on what stays true.

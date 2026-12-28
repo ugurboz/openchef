@@ -3614,5 +3614,8 @@ where they name Go packages or types, read the matching crate (`internal/<x>` â†
   log says that a new session of the same agent reads the work. An auditor of steps nobody
   reviewed gets the rule-by-rule instructions, whoever it is. Chef does not read the whole
   change again after an audit.
-- **Consequences:** a job on one CLI takes some 5 minutes longer, and the fixes of what the
-  audit finds come on top. The skipped step reviews are still reported.
+- **Consequences:** a job on one CLI takes 1 to 6 minutes longer, and the fixes of what the
+  audit finds come on top. The skipped step reviews are still reported. In the first full
+  run (D-150's job again) the audit took 41 seconds and found that `serve` did not start: two
+  steps written at the same time had named one function differently. Chef spent 0.21 million
+  instead of 0.44. The planner now gives such a name in both steps.
