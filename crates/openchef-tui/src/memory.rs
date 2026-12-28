@@ -122,6 +122,18 @@ pub fn lines(
     out
 }
 
+/// The widest line the screen takes with any row selected, so the box keeps its width
+/// while the selection moves.
+#[must_use]
+pub fn widest(data: Option<&MemoryWire>, room: usize, when: &dyn Fn(&str) -> String) -> usize {
+    let rows = data.map_or(0, |m| m.lessons.len());
+    (0..=rows)
+        .flat_map(|row| lines(data, row, room, when))
+        .map(|l| l.width())
+        .max()
+        .unwrap_or(0)
+}
+
 const fn bold() -> Style {
     Style::new().add_modifier(Modifier::BOLD)
 }
@@ -205,4 +217,66 @@ fn whole(l: &LessonWire, room: usize, when: &str) -> Vec<Line<'static>> {
         out.extend(indented(paragraph, room, Style::new()));
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use openchef_api::{LessonWire, MemoryWire};
+    use ratatui::backend::TestBackend;
+
+    use crate::app::{App, Modal};
+
+    fn lesson(id: i64, text: &str) -> LessonWire {
+        LessonWire {
+            id,
+            project: "/work/app".to_owned(),
+            task: None,
+            text: text.to_owned(),
+            created_at: "2026-01-01T00:00:00Z".to_owned(),
+        }
+    }
+
+    /// Columns between the corners of the box's top edge, with `row` selected.
+    fn box_width(row: usize) -> usize {
+        let data = MemoryWire {
+            enabled: true,
+            lessons: vec![
+                lesson(1, "short"),
+                lesson(2, &"a very long lesson that goes on and on ".repeat(4)),
+            ],
+            agents: Vec::new(),
+            answers: Vec::new(),
+        };
+        let mut app = App {
+            modal: Some(Modal::Memory {
+                data: Some(Box::new(data)),
+                row,
+            }),
+            ..App::default()
+        };
+        let mut terminal = ratatui::Terminal::new(TestBackend::new(120, 40)).unwrap();
+        crate::view::draw(&mut terminal, &mut app).unwrap();
+        let buffer = terminal.backend().buffer();
+        let width = usize::from(buffer.area.width);
+        let cells: Vec<&str> = buffer
+            .content
+            .iter()
+            .map(ratatui::buffer::Cell::symbol)
+            .collect();
+        cells
+            .chunks(width)
+            .find_map(|line| {
+                let from = line.iter().position(|s| *s == "┌")?;
+                let to = line.iter().position(|s| *s == "┐")?;
+                line.concat().contains("/memory").then_some(to - from + 1)
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn the_box_keeps_its_width_while_the_selection_moves() {
+        let (switch, short, long) = (box_width(0), box_width(1), box_width(2));
+        assert_eq!(switch, short);
+        assert_eq!(short, long);
+    }
 }
