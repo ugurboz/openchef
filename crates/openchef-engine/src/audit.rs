@@ -63,9 +63,38 @@ pub fn verification_finding(n: usize, command: &str, o: &Outcome) -> Finding {
     }
 }
 
-/// The auditor's prompt: the plan, the integrated verification, the whole diff.
+/// What the auditor looks for when each step had its own reviewer.
+const TOGETHER: &str = "\
+You are the integration auditor. Other agents implemented the plan below step by step; each \
+step was verified and reviewed on its own. Read the whole change and the repository (you \
+cannot change anything) and report what only shows when the steps are seen together.
+
+Look for:
+";
+
+/// What it looks for when a step had none: then nobody but its author has read the code.
+const UNREAD: &str = "\
+You are the auditor. The plan below was implemented step by step; each step's own \
+verification passed, but not every step was reviewed by another agent. Read the whole change \
+and the repository (you cannot change anything) and report its defects. You did not write \
+this code: trust neither its comments nor its tests.
+
+Look for:
+- each rule the request and the files it names state that the code breaks: go through them \
+one by one, with the odd inputs in mind (empty, zero, huge, the wrong type, non-ASCII \
+letters, a missing file, many callers at once);
+";
+
+/// The auditor's prompt: the plan, the integrated verification, the whole diff, and
+/// whether every step was `reviewed` by another agent.
 #[must_use]
-pub fn prompt(task: &Task, steps: &[Step], commands: &[String], diff: &str) -> String {
+pub fn prompt(
+    task: &Task,
+    steps: &[Step],
+    commands: &[String],
+    reviewed: bool,
+    diff: &str,
+) -> String {
     let mut plan = String::new();
     for s in steps {
         let scope = if s.files.is_empty() {
@@ -84,13 +113,16 @@ pub fn prompt(task: &Task, steps: &[Step], commands: &[String], diff: &str) -> S
             .collect::<Vec<_>>()
             .join(", ")
     };
+    let (role, covered) = if reviewed {
+        (
+            TOGETHER,
+            "Do not repeat what each step's review covers, and do",
+        )
+    } else {
+        (UNREAD, "Do")
+    };
     format!(
-        "You are the integration auditor. Other agents implemented the plan below step by \
-         step; each step was verified and reviewed on its own. Read the whole change and the \
-         repository (you cannot change anything) and report what only shows when the steps \
-         are seen together.\n\
-         \n\
-         Look for:\n\
+        "{role}\
          - contracts between steps that do not match (names, types, formats, error handling);\n\
          - a step's work that another step undid, duplicated or left unwired;\n\
          - the overall request not met although every step is.\n\
@@ -101,7 +133,7 @@ pub fn prompt(task: &Task, steps: &[Step], commands: &[String], diff: &str) -> S
          - A blocker or major must name its `file` (and `line` when one applies) or a \
            `contract` such as `step 2`; otherwise it counts as a nit.\n\
          - `evidence` quotes the code or gives the failing input; `fix` says what to change.\n\
-         - Do not repeat what each step's review covers, and do not invent requirements. What the user changed later in the request wins over the plan.\n\
+         - {covered} not invent requirements. What the user changed later in the request wins over the plan.\n\
          - No findings is a valid answer.\n\
          \n\
          Answer with the JSON findings only.\n\
@@ -173,7 +205,7 @@ pub fn fix_step(
 mod tests {
     #![allow(clippy::unwrap_used)]
 
-    use super::{FIX_TITLE, commands, fix_step, verification_finding};
+    use super::{FIX_TITLE, commands, fix_step, prompt, verification_finding};
     use crate::review::{Finding, Severity};
     use openchef_core::{Importance, Step, StepStatus, Task};
 
@@ -224,6 +256,24 @@ mod tests {
             retries: 0,
             verified_commit: None,
             updated_at: time::OffsetDateTime::UNIX_EPOCH,
+        }
+    }
+
+    /// D-151: where no other agent read the steps, the auditor checks rule by rule.
+    #[test]
+    fn the_auditor_hears_whether_the_steps_were_reviewed() {
+        let of = |reviewed| prompt(&task(), &[step(None)], &[], reviewed, "+x");
+        let (read, unread) = (of(true), of(false));
+        assert!(read.contains("reviewed on its own") && read.contains("Do not repeat what"));
+        assert!(!read.contains("one by one"), "{read}");
+        assert!(
+            unread.contains("one by one, with the odd inputs"),
+            "{unread}"
+        );
+        assert!(!unread.contains("Do not repeat"), "{unread}");
+        for text in [read, unread] {
+            assert!(text.contains("\n- contracts between steps"), "{text}");
+            assert!(text.contains("not invent requirements."), "{text}");
         }
     }
 
