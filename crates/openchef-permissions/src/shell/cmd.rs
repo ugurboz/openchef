@@ -17,6 +17,7 @@ pub(super) fn script(args: &[String]) -> Option<&str> {
 /// - `\"` is a quote to cmd, so a `&` behind it runs a command;
 /// - cmd runs a program for `((` and redirects at a `>` inside `[[`;
 /// - `&>` separates two commands, and a `,` or `=` ends the file of a redirection;
+/// - white space such as U+00A0 separates only in cmd (U+180E there too);
 /// - a line break ends the script in cmd. Other control characters are not modelled.
 ///
 /// With these gone every `"` toggles quoting in both, and an odd one is no bash.
@@ -26,7 +27,9 @@ pub(super) fn reads_as_bash(script: &str) -> bool {
             .iter()
             .any(|s| script.contains(s))
         && script.split(['<', '>']).skip(1).all(ends_alike)
-        && !script.contains(|c: char| c.is_control() && c != '\t')
+        && !script.contains(|c: char| {
+            (c.is_control() || c.is_whitespace() || c == '\u{180E}') && c != ' ' && c != '\t'
+        })
 }
 
 /// Whether what follows a `<` or `>` names the same file or handle in both.
