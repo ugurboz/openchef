@@ -212,8 +212,8 @@ impl Store {
     }
 
     /// The agents' finished attempts at steps. Only what tells something about the
-    /// agent: not one that ran out of quota, was stopped, or whose CLI never opened a
-    /// session.
+    /// agent: not one that ran out of quota, that the account refused (no login, or a
+    /// plan without the model), was stopped, or whose CLI never opened a session.
     ///
     /// # Errors
     ///
@@ -235,7 +235,10 @@ impl Store {
                  WHERE a.role = 'implement' AND a.status IN ('succeeded', 'failed') \
                  AND a.ended_at > max(?1, coalesce((SELECT at FROM memory_cutoff), '')) \
                  AND EXISTS (SELECT 1 FROM sessions n WHERE n.attempt_id = a.id \
-                  AND n.native_id IS NOT NULL) ORDER BY a.id",
+                  AND n.native_id IS NOT NULL) \
+                 AND (a.status = 'succeeded' OR NOT EXISTS (SELECT 1 FROM turns t \
+                  JOIN sessions n ON n.id = t.session_id WHERE n.attempt_id = a.id \
+                  AND t.outcome IN ('auth', 'not_in_plan'))) ORDER BY a.id",
             )?;
             let rows = stmt.query_map([since], |r| {
                 Ok((

@@ -107,6 +107,32 @@ impl Failures {
         self.lock().iter().map(|f| f.failure.clone()).collect()
     }
 
+    /// The failures that stand, for Chef's `list_models`: without them it chooses the same
+    /// model for the next task, which fails at once. Not the CLI's own words, which are
+    /// no instruction to Chef.
+    #[must_use]
+    pub(crate) fn described(&self) -> String {
+        let mut out = String::new();
+        for f in self.list() {
+            if out.is_empty() {
+                out.push_str(
+                    "Refused by the user's account, so a task there fails at once. Choose \
+                     another until the user says they signed in or changed the plan:\n",
+                );
+            }
+            let (model, why) = if f.kind == FailureKind::Auth {
+                ("every model", "not signed in")
+            } else {
+                let model = f.model.as_deref().unwrap_or("its default model");
+                (model, "not in the account's plan")
+            };
+            for part in ["- ", &f.cli, " with ", model, ": ", why, "\n"] {
+                out.push_str(part);
+            }
+        }
+        out
+    }
+
     /// Whether the account refused a turn of `model` on `cli` shortly before `now`, so
     /// that the next one would most likely fail as well.
     #[must_use]

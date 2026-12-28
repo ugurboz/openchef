@@ -44,6 +44,8 @@ pub(crate) struct Hands {
     /// Where `remember` keeps what Chef learned (#334); `None` where the daemon keeps
     /// nothing.
     pub(crate) memory: Option<crate::memory::Memory>,
+    /// The models the user's accounts refused, which `list_models` names.
+    pub(crate) failures: crate::clis::Failures,
 }
 
 #[derive(serde::Deserialize, Default)]
@@ -488,6 +490,7 @@ impl Hands {
     async fn list_models(&self) -> Result<String, String> {
         let catalog = self.catalog.as_ref().ok_or("no model list here")?;
         let mut out = crate::catalog::describe(&catalog.current().await);
+        out.push_str(&self.failures.described());
         out.push_str(&catalog.describe_capabilities());
         if let Some(memory) = &self.memory {
             out.push_str(&memory.of_agents());

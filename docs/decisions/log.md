@@ -3031,7 +3031,8 @@ where they name Go packages or types, read the matching crate (`internal/<x>` â†
 - **Decision:** `settings/get` adds `listed`, row by row: what each row's CLI lists, from
   the catalog Chef's `list_models` reads (D-092). It never waits for a CLI: a list not
   read yet says `reading the listâ€¦` while one read runs in the background, and a failed
-  read is kept as long as a listing (an hour), so it is not read again on every call.
+  read is kept too (for five minutes since 2026-12-28; before, as long as a listing, an
+  hour), so it is not read again on every call.
   Chef's row lists nothing, and the ACP row says each ACP agent lists its own models.
   A runtime's agent with no `model` runs any model its row pins, as it runs Chef's pick;
   an agent that names another model stays out. `settings/set` accepts a listed model

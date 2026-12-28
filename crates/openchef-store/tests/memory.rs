@@ -225,8 +225,8 @@ async fn old_and_surplus_lessons_go() {
     assert!(left.iter().all(|l| l.starts_with("note ")), "{left:?}");
 }
 
-/// #334: running out of quota, a stopped daemon and a CLI that never opened say nothing
-/// about the agent. A finding counts for the attempt it was made on, unless dismissed.
+/// #334: running out of quota, an account without the model or a login, a stopped daemon
+/// and a CLI that never opened say nothing about the agent. A finding counts for the attempt it was made on, unless dismissed.
 #[tokio::test]
 async fn attempts_tell_what_an_agent_did() {
     let f = Fixture::new().await;
@@ -237,6 +237,16 @@ async fn attempts_tell_what_an_agent_did() {
     f.attempt(3, 2, "gemini", "failed_over", true);
     f.attempt(4, 2, "gemini", "interrupted", true);
     f.attempt(5, 2, "gemini", "failed", false);
+    // The account refused these, whatever the agent can do; attempt 1 was the agent's own.
+    f.attempt(7, 2, "qwen", "failed", true);
+    f.attempt(8, 2, "grok", "failed", true);
+    for (attempt, outcome) in [(1, "unknown"), (7, "not_in_plan"), (8, "auth")] {
+        f.sql(&format!(
+            "INSERT INTO turns (session_id, seq, kind, message, status, outcome, started_at, ended_at)
+             SELECT id, 1, 'prompt', 'do it', 'failed', '{outcome}', '{T}', '{T}'
+             FROM sessions WHERE attempt_id = {attempt}"
+        ));
+    }
     f.sql(&format!(
         "INSERT INTO attempts (id, task_id, step_idx, role, agent, runtime, pool, status,
                                started_at, ended_at)
