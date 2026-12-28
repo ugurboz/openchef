@@ -318,4 +318,5 @@ An OS notification tells you when the task finishes or stops. Approving a deferr
 request resumes the agent's session with that request allowed; the step is verified
 again and the work committed with a `Deferred-Approval: <id>` trailer. The task then
 returns to where it was. Approve after the task has stopped; `openchef retry <task>`
-continues a step that needs attention.
+continues a step that needs attention. The list shows each task's state: one that is
+`done` finished without the request, so approve it only if you still want it.

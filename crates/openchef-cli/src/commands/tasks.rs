@@ -183,6 +183,12 @@ pub(crate) fn status(out: &mut dyn Write, paths: &Paths, args: &StatusArgs) -> a
     })
 }
 
+/// A task's status for tables, with what a done task left open (D-137).
+pub(crate) fn state(t: &TaskWire) -> String {
+    t.done_note()
+        .map_or_else(|| t.status.clone(), |n| format!("{}, {n}", t.status))
+}
+
 fn list_text(tasks: &[TaskWire], all: bool, now: OffsetDateTime) -> String {
     if tasks.is_empty() {
         return if all {
@@ -202,8 +208,7 @@ fn list_text(tasks: &[TaskWire], all: bool, now: OffsetDateTime) -> String {
             .map_or_else(|_| "-".to_owned(), |at| since(at, now));
         rows.push(vec![
             t.id.clone(),
-            t.done_note()
-                .map_or_else(|| t.status.clone(), |n| format!("{}, {n}", t.status)),
+            state(t),
             started,
             first_line(&t.prompt, 60),
         ]);
