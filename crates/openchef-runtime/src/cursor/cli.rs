@@ -4,7 +4,7 @@
 
 use serde_json::{Value, json};
 
-use crate::acp::protocol::{ConfigOption, Update, find_option};
+use crate::acp::protocol::{ConfigOption, Update, find_option, is_empty_input};
 
 /// The option that skips a question. The CLI asks its own multiple-choice questions as
 /// permission requests whose answers are all `allow_once`; allowing one would choose the
@@ -36,33 +36,6 @@ pub(crate) fn account_problem(answer: &str) -> Option<String> {
     })
 }
 
-/// Adds what `news` says of a tool call to what is known of it. The CLI announces a call
-/// first and sends its input, title and status in later updates.
-pub(crate) fn merge(known: &mut Update, news: Update) {
-    let old = std::mem::replace(known, news);
-    for (now, before) in [
-        (&mut known.title, old.title),
-        (&mut known.tool_kind, old.tool_kind),
-        (&mut known.name, old.name),
-        (&mut known.status, old.status),
-    ] {
-        if now.is_empty() {
-            *now = before;
-        }
-    }
-    if is_empty(&known.raw_input) {
-        known.raw_input = old.raw_input;
-    }
-    if known.locations.is_none() {
-        known.locations = old.locations;
-    }
-}
-
-/// Whether the CLI has announced the call but not yet said what it does.
-pub(crate) fn is_waiting(call: &Update) -> bool {
-    call.status == "pending" && is_empty(&call.raw_input)
-}
-
 /// Whether a finished edit changed nothing: the CLI reports a write it could not make as
 /// `completed`, without the change it otherwise shows.
 pub(crate) fn made_no_change(call: &Update) -> bool {
@@ -86,29 +59,25 @@ pub(crate) fn describe(call: &mut Update) {
         "other" => {
             if let Some((server, tool)) = mcp_title(&call.title) {
                 call.name = format!("mcp__{server}__{tool}");
-                if is_empty(&call.raw_input) {
+                if is_empty_input(&call.raw_input) {
                     call.raw_input = json_block(&call.content).unwrap_or(Value::Null);
                 }
             }
         }
         "search" if call.title.starts_with("Web search") => "WebSearch".clone_into(&mut call.name),
         "search" => "Grep".clone_into(&mut call.name),
-        "execute" if is_empty(&call.raw_input) => {
+        "execute" if is_empty_input(&call.raw_input) => {
             if let Some(command) = quoted(&call.title) {
                 call.raw_input = json!({ "command": command });
             }
         }
-        "edit" | "delete" if is_empty(&call.raw_input) && call.locations.is_none() => {
+        "edit" | "delete" if is_empty_input(&call.raw_input) && call.locations.is_none() => {
             if let Some(path) = quoted(&call.title) {
                 call.raw_input = json!({ "path": path });
             }
         }
         _ => {}
     }
-}
-
-fn is_empty(input: &Value) -> bool {
-    input.is_null() || input.as_object().is_some_and(serde_json::Map::is_empty)
 }
 
 /// The server and tool in a request's title, `<server>-<tool>: <tool>`.

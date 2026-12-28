@@ -125,6 +125,20 @@ impl QuotaRouter {
         Arc::clone(&self.tracks.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
+    /// Names the agent whose model did the work: a model that Chef chose runs under the
+    /// name of any agent of its CLI (D-097), which would take the credit or the blame.
+    pub(crate) fn credit(&self, done: &mut openchef_store::FinishedAttempt) {
+        let its_model =
+            |a: &&Agent| a.runtime == done.runtime && a.model.is_some() && a.model == done.model;
+        let mut agents = self.agents.iter().filter(its_model);
+        if agents.clone().any(|a| a.name == done.agent) {
+            return;
+        }
+        if let Some(a) = agents.next() {
+            done.agent.clone_from(&a.name);
+        }
+    }
+
     /// Replaces the agents' track record.
     pub(crate) fn set_tracks(&self, tracks: Tracks) {
         *self.tracks.lock().unwrap_or_else(PoisonError::into_inner) = Arc::new(tracks);
@@ -1406,6 +1420,43 @@ mod tests {
         assert!(!err.quota, "waiting does not help");
     }
 
+    /// Chef picks a model, and it runs under the name of the CLI's first agent: the work
+    /// counts for the agent that has the model.
+    #[test]
+    fn work_counts_for_the_agent_whose_model_did_it() {
+        let mut cfg = config(Strategy::Auto);
+        let q = Arc::new(FakeQuota::default()) as Arc<dyn QuotaSource>;
+        let own = |cfg: &mut Config, name: &str, model: &str| {
+            let mut a = cfg.agents["opus"].clone();
+            a.model = Some(model.into());
+            cfg.agents.insert(name.into(), a);
+        };
+        own(&mut cfg, "opus", "opus");
+        own(&mut cfg, "sonnet", "sonnet");
+        own(&mut cfg, "sonnet-2", "sonnet");
+        let r = QuotaRouter::new(&cfg, q);
+        for (agent, model, want) in [
+            ("opus", Some("sonnet"), "sonnet"),
+            ("opus", Some("opus"), "opus"),
+            ("sonnet-2", Some("sonnet"), "sonnet-2"),
+            // No agent has it, or nobody said which one ran.
+            ("opus", Some("fable"), "opus"),
+            ("opus", None, "opus"),
+        ] {
+            let mut done = openchef_store::FinishedAttempt {
+                agent: agent.into(),
+                runtime: "claude".into(),
+                model: model.map(str::to_owned),
+                title: "s".into(),
+                files: Vec::new(),
+                verified: true,
+                findings: 0,
+            };
+            r.credit(&mut done);
+            assert_eq!(done.agent, want, "{agent} ran {model:?}");
+        }
+    }
+
     /// D-146: between agents with about the same quota left, the one whose work failed
     /// often comes second; with the memory off, its record does not count.
     #[test]
@@ -1420,6 +1471,8 @@ mod tests {
         let favourite = first(&r);
         let failed = openchef_store::FinishedAttempt {
             agent: favourite.clone(),
+            runtime: "claude".into(),
+            model: None,
             title: "s".into(),
             files: Vec::new(),
             verified: false,

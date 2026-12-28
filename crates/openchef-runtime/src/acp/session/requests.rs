@@ -46,7 +46,7 @@ impl Actor {
                 .as_ref()
                 .and_then(|t| t.calls.get(&call.tool_call_id));
             if let Some(mut whole) = known.cloned() {
-                cli::merge(&mut whole, std::mem::take(call));
+                whole.learn(std::mem::take(call));
                 *call = whole;
             }
             cli::describe(call);

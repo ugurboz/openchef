@@ -416,12 +416,7 @@ fn spawn_clis(why: String, back: mpsc::Sender<Msg>) {
 
 /// Why the daemon did not check the CLIs, as the screen says it.
 fn unchecked(e: &openchef_api::Error) -> String {
-    let older = matches!(
-        e,
-        openchef_api::Error::Rpc(openchef_runtime::linerpc::Error::Rpc { error, .. })
-            if error.code == openchef_runtime::linerpc::CODE_METHOD_NOT_FOUND
-    );
-    if older {
+    if matches!(e, openchef_api::Error::UnknownMethod(_)) {
         "The OpenChef service is older than this OpenChef: restart it (openchef daemon stop)"
             .to_owned()
     } else {

@@ -1660,9 +1660,15 @@ fn digest_is_compact() {
     assert_eq!(view["project"], t.repo_root.display().to_string());
     assert_eq!(view["request"], t.prompt.as_str());
     assert_eq!(view["last_tools"][0], "Bash:cargo test");
-    let text = super::digest(&["stall: x".into()], &[view], &[], &[]);
+    let text = super::digest(&["stall: x".into()], false, &[view], &[], &[]);
     assert!(text.starts_with("Digest — stall: x\n"), "{text}");
     assert!(text.contains(t.id.as_str()) && !text.contains("a very long prompt"));
+    assert!(!text.contains("away"), "{text}");
+    let away = super::digest(&["stall: x".into()], true, &[], &[], &[]);
+    assert!(
+        away.contains("The user is away. Ask them nothing"),
+        "{away}"
+    );
 }
 
 fn action(tool: &str, message: &str) -> openchef_store::ChefActionRow {

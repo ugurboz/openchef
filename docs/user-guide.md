@@ -279,6 +279,10 @@ decided like the others:
 | File edits outside the workspace; `git push` and other changes to git history | **Refused**: OpenChef's built-in protections, away or not |
 | Asks you a question | Answered at once: you are away, make the most reasonable assumption and say which |
 
+Chef asks you nothing either: it starts at once instead of planning with you first, decides
+what is open as you most likely want it, and says what it assumed when it tells you the
+result.
+
 Chef's own work in your folder goes on too. What it would have asked you about runs and is
 recorded, after the copy that lets you take it back. It leaves these for you and tells you:
 `sudo` and system files, private files, what your `ask` rules or `critical` name, files that

@@ -87,7 +87,12 @@ impl Memory {
 
     async fn read_tracks(&self) {
         match self.store.finished_attempts().await {
-            Ok(attempts) => self.router.set_tracks(Tracks::of(&attempts)),
+            Ok(mut attempts) => {
+                for a in &mut attempts {
+                    self.router.credit(a);
+                }
+                self.router.set_tracks(Tracks::of(&attempts));
+            }
             Err(e) => log(&format!("agents' track record: {e}")),
         }
     }

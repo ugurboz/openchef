@@ -703,6 +703,19 @@ impl Store {
         .await
     }
 
+    /// Whether task `id` only brings in the change of another one ([`Self::set_combines`]).
+    pub async fn combines_another(&self, id: &TaskId) -> Result<bool, Error> {
+        let id = id.clone();
+        self.read(move |c| {
+            Ok(c.query_row(
+                "SELECT EXISTS (SELECT 1 FROM tasks WHERE id = ?1 AND combines IS NOT NULL)",
+                [id.as_str()],
+                |r| r.get(0),
+            )?)
+        })
+        .await
+    }
+
     /// The done tasks that brought in the change of `original`, newest first.
     pub async fn combined_by(&self, original: &TaskId) -> Result<Vec<Task>, Error> {
         let original = original.clone();
