@@ -876,9 +876,12 @@ async fn sessions_and_turns() {
             .is_conflict(),
         "second turn in flight"
     );
+    let worked = async || db.worked_attempts(&a.task_id).await.unwrap();
+    assert_eq!(worked().await, Vec::<i64>::new(), "no turn ended yet");
     db.end_turn(turn.id, TurnStatus::Completed, "completed")
         .await
         .unwrap();
+    assert_eq!(worked().await, [a.id]);
     assert!(
         db.end_turn(turn.id, TurnStatus::Failed, "")
             .await

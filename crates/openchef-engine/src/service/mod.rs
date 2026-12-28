@@ -947,6 +947,15 @@ impl Service {
             .map_err(|e| Error::Invalid(e.reason))
     }
 
+    /// The attempts of `task` whose agent finished a turn.
+    ///
+    /// # Errors
+    ///
+    /// Store failures.
+    pub async fn worked_attempts(&self, task: &TaskId) -> Result<Vec<i64>, Error> {
+        Ok(self.inner.store.worked_attempts(task).await?)
+    }
+
     /// Who does `task`'s work now in place of the agent or model Chef chose for it, and
     /// why (D-108); `None` when the pick holds.
     #[must_use]

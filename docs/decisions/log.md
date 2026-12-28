@@ -2835,6 +2835,9 @@ where they name Go packages or types, read the matching crate (`internal/<x>` â†
   - (2026-12-28) A pick that cannot run from the start is said too: `start_task` answers
     who does the work instead and why, and the task's log has it. Found live: Chef told
     the user that Haiku does it while OpenCode did, as Claude's window was nearly used up.
+  - (2026-12-28) Only a retry in which an agent finished a turn counts towards the two;
+    all of them together end at five. Found live: OpenCode listed two models it could not
+    run, both retries went to them, and the task was the user's, who was away.
 - **Cost:** a user who names a model in words only (not with the pin) can see the work
   finish on another one when theirs runs out; the failover is shown and reported.
 

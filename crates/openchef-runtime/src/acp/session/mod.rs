@@ -484,7 +484,7 @@ impl Actor {
 }
 
 fn validate(schema: &Schema, text: &str) -> Result<Value, String> {
-    let doc = schema::extract(text).ok_or_else(|| "answer contains no JSON value".to_owned())?;
+    let doc = schema::extract(text)?;
     schema.validate(&doc)?;
     Ok(doc)
 }

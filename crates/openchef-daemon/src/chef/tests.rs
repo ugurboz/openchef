@@ -451,9 +451,38 @@ fn a_verified_step_gives_the_retries_back() {
         did(41, "retry", "refused: no"),
         did(42, "say", "hello"),
     ];
-    assert_eq!(super::hands::tried(&[step(1, Failed, 50)], &done), 3);
+    let count = |steps: &[_], attempts: &[_], worked: &[i64]| {
+        super::hands::tried(steps, &done, attempts, worked)
+    };
+    assert_eq!(count(&[step(1, Failed, 50)], &[], &[]), (3, 3));
     let steps = [step(1, Verified, 30), step(2, Failed, 50)];
-    assert_eq!(super::hands::tried(&steps, &done), 1);
+    assert_eq!(count(&steps, &[], &[]), (1, 1));
+    // Live: two models the CLI listed but could not run used the retries up, and the task
+    // was the user's, who slept. Only the tries an agent worked in say the task is stuck.
+    let attempt = |id: i64| openchef_core::Attempt {
+        id,
+        task_id: "0123456789".parse().unwrap(),
+        step_index: 1,
+        role: openchef_core::AttemptRole::Implement,
+        agent: "opencode".into(),
+        runtime: "opencode".into(),
+        model: String::new(),
+        pool: "opencode".into(),
+        status: openchef_core::AttemptStatus::Failed,
+        outcome: None,
+        started_at: at(id),
+        ended_at: None,
+    };
+    let attempts = [
+        attempt(5),
+        attempt(12),
+        attempt(22),
+        attempt(25),
+        attempt(41),
+    ];
+    let failed = [step(1, Failed, 50)];
+    assert_eq!(count(&failed, &attempts, &[5]), (0, 3));
+    assert_eq!(count(&failed, &attempts, &[5, 25]), (1, 3));
 }
 
 /// A Chef that answers in plain text instead of with `say` still answers the user (seen
