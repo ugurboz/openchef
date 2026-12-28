@@ -525,3 +525,58 @@ fn binary_runs() {
             .starts_with("openchef ")
     );
 }
+
+/// `/model` and a message to Chef have the CLIs list their models in the background. The
+/// daemon's process ends without waiting for a slow one: dropping its runtime would.
+#[cfg(unix)]
+#[test]
+fn a_slow_cli_does_not_keep_the_daemon_alive() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = tempfile::tempdir().unwrap();
+    let (home, bin) = (dir.path().join("h"), dir.path().join("bin"));
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(&bin).unwrap();
+    let asked = dir.path().join("asked");
+    let agy = bin.join("agy");
+    let script = format!("#!/bin/sh\ntouch '{}'\nexec sleep 18\n", asked.display());
+    std::fs::write(&agy, script).unwrap();
+    std::fs::set_permissions(&agy, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(
+        home.join("config.toml"),
+        "[pools.agy]\nprovider = \"google\"\nbilling = \"subscription\"\nplan_tier = \"pro\"\n\
+         [agents.gemini]\nruntime = \"agy\"\npool = \"agy\"\ntier = \"standard\"\n\
+         [quota]\nprobes = false\n",
+    )
+    .unwrap();
+    let daemon = |verb: &str| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_openchef"))
+            .args(["daemon", verb])
+            .env("OPENCHEF_HOME", &home)
+            .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+            .output()
+            .unwrap()
+    };
+    let started = daemon("start");
+    assert!(started.status.success(), "{started:?}");
+    let socket = Paths::in_home(&home).unwrap().socket;
+    let process = tokio::runtime::Runtime::new().unwrap().block_on(async {
+        let c = openchef_api::Client::dial(&socket, "test").await.unwrap();
+        let _reading = c.settings().await.unwrap();
+        while !asked.exists() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let pid = c.daemon.pid;
+        c.close();
+        openchef_procs::Identity {
+            pid,
+            start_token: openchef_procs::start_token(pid).unwrap(),
+        }
+    });
+    let stopped = daemon("stop");
+    assert!(stopped.status.success(), "{stopped:?}");
+    let stopping = std::time::Instant::now();
+    while openchef_procs::alive(&process).unwrap() {
+        assert!(stopping.elapsed() < Duration::from_secs(10), "still there");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}

@@ -54,7 +54,7 @@ fn foreground(paths: &Paths) -> anyhow::Result<i32> {
         .enable_all()
         .build()
         .context("start the async runtime")?;
-    rt.block_on(async {
+    let ended = rt.block_on(async {
         let shutdown = CancellationToken::new();
         let signals = tokio::spawn(on_signal(shutdown.clone()));
         let options = daemon_options(
@@ -67,7 +67,11 @@ fn foreground(paths: &Paths) -> anyhow::Result<i32> {
         signals.abort();
         result?;
         Ok(exit::OK)
-    })
+    });
+    // A CLI may still list its models; dropping the runtime would keep this process for
+    // the 20 s that may take, long after `daemon stop` said it stopped.
+    rt.shutdown_timeout(std::time::Duration::from_secs(1));
+    ended
 }
 
 /// Cancels `shutdown` on Ctrl-C or SIGTERM; on Windows also on Ctrl-Break, closing the

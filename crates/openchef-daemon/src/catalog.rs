@@ -97,6 +97,8 @@ pub(crate) struct Catalog {
     /// The CLIs whose listing runs in the background now (#563), so a second
     /// `settings/get` starts none. A small leaf value, as `listings`.
     reading: Mutex<BTreeSet<Runtime>>,
+    /// One read of all lists at a time: a second one waits for it and finds its results.
+    current: tokio::sync::Mutex<()>,
     /// How long one listing may take in all: [`LIST_CEILING`], shorter in tests.
     ceiling: Duration,
 }
@@ -176,6 +178,7 @@ impl Catalog {
             lister,
             listings: Mutex::new(BTreeMap::new()),
             reading: Mutex::new(BTreeSet::new()),
+            current: tokio::sync::Mutex::new(()),
             ceiling: LIST_CEILING,
         }
     }
@@ -187,8 +190,7 @@ impl Catalog {
         self
     }
 
-    /// Why a listing that took longer than the ceiling is left out. Not kept for Chef, so
-    /// its next call reads the CLI again.
+    /// Why a listing that took longer than the ceiling is left out.
     fn too_slow(&self) -> String {
         format!(
             "it did not list its models within {}s",
@@ -288,6 +290,7 @@ impl Catalog {
     /// Each configured CLI's agents and listed models (or why it could not list them),
     /// all read at once (#646), so the slowest CLI alone sets the wait.
     pub(crate) async fn current(self: &Arc<Self>) -> Vec<Listed> {
+        let _one = self.current.lock().await;
         let mut reads = Vec::new();
         for (runtime, agents) in &self.agents {
             let (c, r) = (Arc::clone(self), *runtime);
@@ -330,10 +333,9 @@ impl Catalog {
         let Some(command) = self.acp.get(name).cloned() else {
             return Err(format!("no ACP agent named {name}"));
         };
-        let Ok(listing) = tokio::time::timeout(self.ceiling, (self.acp_lister)(command)).await
-        else {
-            return Err(self.too_slow());
-        };
+        let listing = tokio::time::timeout(self.ceiling, (self.acp_lister)(command))
+            .await
+            .unwrap_or_else(|_| Err(self.too_slow()));
         drop(
             self.acp_listings
                 .lock()
@@ -369,19 +371,7 @@ impl Catalog {
             let catalog = Arc::clone(self);
             // The read reports through the cache; the task needs no handle.
             drop(tokio::spawn(async move {
-                let listing = catalog.models_of(runtime).await;
-                // A read past the ceiling is kept too: the screen asks every second.
-                let _kept = catalog
-                    .listings
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .entry(runtime)
-                    .and_modify(|kept| {
-                        if !is_fresh(kept.0.elapsed(), &kept.1) {
-                            *kept = (Instant::now(), listing.clone());
-                        }
-                    })
-                    .or_insert_with(|| (Instant::now(), listing.clone()));
+                let _kept = catalog.models_of(runtime).await;
                 catalog
                     .reading
                     .lock()
@@ -399,10 +389,10 @@ impl Catalog {
         let lister = Arc::clone(&self.lister);
         let read = tokio::task::spawn_blocking(move || lister(runtime));
         // A read past the ceiling goes on by itself on its thread; its result is lost.
-        let Ok(joined) = tokio::time::timeout(self.ceiling, read).await else {
-            return Err(self.too_slow());
+        let listing = match tokio::time::timeout(self.ceiling, read).await {
+            Ok(joined) => joined.unwrap_or_else(|e| Err(format!("listing models failed: {e}"))),
+            Err(_) => Err(self.too_slow()),
         };
-        let listing = joined.unwrap_or_else(|e| Err(format!("listing models failed: {e}")));
         self.listings
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -593,7 +583,33 @@ mod tests {
         let of = |r| listed.iter().find(|(x, _, _)| *x == r).unwrap().2.clone();
         assert_eq!(of(Runtime::Claude).unwrap(), ["Claude-model"]);
         assert!(of(Runtime::Codex).unwrap_err().contains("within 0s"));
-        assert!(c.cached(Runtime::Codex).is_none(), "read again next time");
+        assert!(
+            c.cached(Runtime::Codex).unwrap().is_err(),
+            "Chef does not wait for it again with its next call"
+        );
+    }
+
+    /// A message has the lists read while Chef thinks: its `list_models` waits for that
+    /// read, and runs no CLI a second time.
+    #[tokio::test]
+    async fn a_call_joins_the_read_that_runs() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&calls);
+        let cfg = openchef_config::default_config(
+            &[Runtime::Claude, Runtime::Codex],
+            &std::collections::BTreeMap::new(),
+        );
+        let c = Arc::new(Catalog::new(
+            &cfg,
+            Arc::new(move |r| {
+                counted.fetch_add(1, Ordering::SeqCst);
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                Ok(vec![format!("{r:?}-model")])
+            }),
+        ));
+        let (first, second) = tokio::join!(c.current(), c.current());
+        assert_eq!(first, second);
+        assert_eq!(calls.load(Ordering::SeqCst), 2, "one read per CLI");
     }
 
     /// Live: agy took over 20 s once, and Chef had no Gemini model for an hour.
