@@ -112,6 +112,8 @@ mod tests {
             .iter()
             .map(|v| FinishedAttempt {
                 agent: agent.into(),
+                runtime: "claude".into(),
+                model: None,
                 title: title.into(),
                 files: Vec::new(),
                 verified: *v,

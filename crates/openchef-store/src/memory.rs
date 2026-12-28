@@ -47,6 +47,11 @@ pub struct Lesson {
 pub struct FinishedAttempt {
     /// The agent.
     pub agent: String,
+    /// The CLI it ran on.
+    pub runtime: String,
+    /// The model it ran, when it named one: Chef or the user may have chosen another one
+    /// than the agent's own.
+    pub model: Option<String>,
     /// The step's title.
     pub title: String,
     /// The files the plan gave the step.
@@ -219,7 +224,8 @@ impl Store {
             // A finding belongs to the attempt that was under review: the step's last
             // one from before the reviewer's.
             let mut stmt = c.prepare(
-                "SELECT a.agent, s.title, s.files, a.status = 'succeeded', \
+                "SELECT a.agent, a.runtime, nullif(a.model, ''), s.title, s.files, \
+                 a.status = 'succeeded', \
                  (SELECT COUNT(*) FROM findings f WHERE f.task_id = a.task_id \
                   AND f.step_idx = a.step_idx AND f.phase = 'review' \
                   AND f.severity IN ('blocker', 'major') AND f.status <> 'dismissed' \
@@ -235,15 +241,19 @@ impl Store {
                 Ok((
                     r.get(0)?,
                     r.get(1)?,
-                    r.get::<_, String>(2)?,
+                    r.get(2)?,
                     r.get(3)?,
-                    r.get(4)?,
+                    r.get::<_, String>(4)?,
+                    r.get(5)?,
+                    r.get(6)?,
                 ))
             })?;
             rows.map(|r| {
-                let (agent, title, files, verified, findings) = r?;
+                let (agent, runtime, model, title, files, verified, findings) = r?;
                 Ok(FinishedAttempt {
                     agent,
+                    runtime,
+                    model,
                     title,
                     files: parse_files(&files)?,
                     verified,
