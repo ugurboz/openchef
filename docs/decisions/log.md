@@ -3884,3 +3884,18 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   place when a reviewer is looked for; Chef itself was never held back by the limit (D-062).
 - **Consequences:** a job can take a few minutes longer. A pool can run one session more than
   its limit while Chef speaks and a reviewer reads.
+
+## D-168 — A session whose work is being reviewed takes no reviewer's place
+*2026-12-29 · maintainer · amends D-167*
+
+- **Context:** a step keeps its session open during its review, for the fixes. In team mode
+  a step on Claude can wait for a Gemini reviewer while the step on Gemini waits for a
+  Claude one, each holding the last session of its pool. With D-167 both waited five minutes
+  and were then committed unread.
+- **Options:** (a) close the session and resume it for a fix; (b) do not count it when a
+  reviewer is looked for; (c) do not count it at all.
+- **Challenge:** (a) costs a resume in every review that finds something. With (c) a new step
+  takes the place, and the fix then runs beside it for minutes.
+- **Decision:** (b). Every session that still counts is at work and ends, so no two steps
+  wait for each other.
+- **Consequences:** a pool can run a reviewer beside a fix for a short time.

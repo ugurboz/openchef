@@ -3912,7 +3912,10 @@ impl openchef_engine::Router for Pressured {
 }
 
 /// A router whose reviewers are busy the first `0` times it is asked for one.
-struct Busy(std::sync::Mutex<u32>, Ordered);
+struct Busy(std::sync::Mutex<u32>, Ordered, Arc<Marks>);
+
+/// Which attempts were said to be under review, or no longer.
+type Marks = std::sync::Mutex<Vec<(i64, bool)>>;
 
 impl openchef_engine::Router for Busy {
     fn route(
@@ -3928,12 +3931,17 @@ impl openchef_engine::Router for Busy {
         self.1.agent_named(name)
     }
 
+    fn under_review(&self, attempt: i64, reviewed: bool) {
+        self.2.lock().unwrap().push((attempt, reviewed));
+    }
+
     fn route_independent(
         &self,
         task: &Task,
         step: &openchef_core::Step,
         avoid: &openchef_engine::Avoid,
     ) -> Result<Agent, openchef_engine::NoAgent> {
+        assert!(self.2.lock().unwrap().last().is_some_and(|m| m.1));
         let mut left = self.0.lock().unwrap();
         if *left > 0 {
             *left -= 1;
@@ -3952,6 +3960,7 @@ impl openchef_engine::Router for Busy {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_step_waits_for_a_busy_reviewer() {
     for (busy, outcome) in [(3, "clean"), (1000, "skipped")] {
+        let marks = Arc::new(Marks::default());
         let e = env().await;
         let s = e.service_deps(|d| {
             let agent = |name: &str, runtime: &str, pool: &str| Agent {
@@ -3968,7 +3977,7 @@ async fn a_step_waits_for_a_busy_reviewer() {
                 ],
                 cooldown: None,
             };
-            d.engine.router = Arc::new(Busy(busy.into(), ordered));
+            d.engine.router = Arc::new(Busy(busy.into(), ordered, Arc::clone(&marks)));
             d.engine.sleep = Some(Arc::new(|_| Box::pin(std::future::ready(()))));
         });
         let id = approved_pipeline(&e, &s, "normal").await;
@@ -3980,6 +3989,11 @@ async fn a_step_waits_for_a_busy_reviewer() {
         assert!(
             done.len() == 1 && done[0].status.as_deref() == Some(outcome),
             "{done:?}"
+        );
+        let marks = marks.lock().unwrap().clone();
+        assert!(
+            marks.len() == 2 && marks[0].1 && marks[1] == (marks[0].0, false),
+            "{marks:?}"
         );
         stop(&s).await;
     }

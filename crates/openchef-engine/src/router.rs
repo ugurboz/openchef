@@ -102,6 +102,10 @@ pub trait Router: Send + Sync {
         })
     }
 
+    /// The work of `attempt` is `reviewed` now, so its open session does nothing, or no
+    /// longer (D-168).
+    fn under_review(&self, _attempt: i64, _reviewed: bool) {}
+
     /// An agent independent of the work it judges (reviewer, plan critic, arbiter,
     /// §7.5): its runtime is none of `avoid.runtimes` and its pool none of
     /// `avoid.pools`. A task's pin does not apply.

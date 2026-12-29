@@ -66,9 +66,9 @@ pub(crate) struct QuotaRouter {
     /// for the daemon's life; `None` lets the router choose. A small leaf value, never
     /// held across `.await` (D-030).
     chef_runtime: Mutex<Option<String>>,
-    /// Running attempts with their task and pool, for `max_concurrent` (D-064). A
-    /// small leaf value, never held across `.await` (D-030).
-    running: Mutex<HashMap<i64, (TaskId, String)>>,
+    /// Running attempts, for `max_concurrent` (D-064). A small leaf value, never held
+    /// across `.await` (D-030).
+    running: Mutex<HashMap<i64, Running>>,
     /// `cursor-agent` is Cursor CLI here, which never asks before it edits (D-107).
     cursor_cli: bool,
     /// The turns the CLIs' accounts refused, and each agent's CLI.
@@ -98,13 +98,21 @@ struct Refusal {
     reset: Option<OffsetDateTime>,
 }
 
+/// A running attempt.
+struct Running {
+    task: TaskId,
+    pool: String,
+    /// Its work is being reviewed: the session is open and does nothing.
+    idle: bool,
+}
+
 /// What an agent is wanted for.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Seat {
     /// A step of a task.
     Work,
-    /// A review of one: Chef's session, idle most of the time, takes no place there
-    /// (D-167).
+    /// A review of one: sessions that do nothing take no place there, Chef's (D-167) and
+    /// those whose own work is being reviewed (D-168).
     Judge,
     /// Chef itself, which may use the reserve kept for it and is never refused for
     /// capacity: it must always be able to work (D-062).
@@ -177,7 +185,14 @@ impl QuotaRouter {
                 self.running
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
-                    .insert(attempt, (task.clone(), a.pool.clone())),
+                    .insert(
+                        attempt,
+                        Running {
+                            task: task.clone(),
+                            pool: a.pool.clone(),
+                            idle: false,
+                        },
+                    ),
             );
         }
     }
@@ -188,7 +203,7 @@ impl QuotaRouter {
         self.running
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .retain(|_, (t, _)| t != task);
+            .retain(|_, r| r.task != *task);
     }
 
     /// `attempt` ended: its slot is free.
@@ -211,13 +226,17 @@ impl QuotaRouter {
             .as_deref()
             == Some(pool)
             && self.capacity(pool) > 1;
-        self.attempts_on(pool).saturating_add(u32::from(chef))
+        self.attempts_on(pool, |_| true)
+            .saturating_add(u32::from(chef))
     }
 
-    /// The running attempts on `pool`.
-    fn attempts_on(&self, pool: &str) -> u32 {
+    /// The running attempts on `pool` that `counts`.
+    fn attempts_on(&self, pool: &str, counts: impl Fn(&Running) -> bool) -> u32 {
         let running = self.running.lock().unwrap_or_else(PoisonError::into_inner);
-        let here = running.values().filter(|(_, p)| p == pool).count();
+        let here = running
+            .values()
+            .filter(|r| r.pool == pool && counts(r))
+            .count();
         u32::try_from(here).unwrap_or(u32::MAX)
     }
 
@@ -754,7 +773,7 @@ impl QuotaRouter {
         let cap = self.capacity(&a.pool);
         let busy = match seat {
             Seat::Work => self.busy(&a.pool),
-            Seat::Judge => self.attempts_on(&a.pool),
+            Seat::Judge => self.attempts_on(&a.pool, |r| !r.idle),
             Seat::Chef => 0,
         };
         let full = seat != Seat::Chef && busy >= cap;
@@ -1281,6 +1300,13 @@ impl Router for QuotaRouter {
         }
         let (health, _) = self.quota.view().health(pool, self.quota.now());
         matches!(health, Health::Yellow | Health::Red).then(|| format!("pool {pool} is {health}"))
+    }
+
+    fn under_review(&self, attempt: i64, reviewed: bool) {
+        let mut running = self.running.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(r) = running.get_mut(&attempt) {
+            r.idle = reviewed;
+        }
     }
 
     fn route_independent(&self, task: &Task, step: &Step, avoid: &Avoid) -> Result<Agent, NoAgent> {
@@ -2518,6 +2544,12 @@ mod tests {
         r.attempt_started(&task.id, 2, &name);
         let no = review().unwrap_err();
         assert!(no.busy && no.quota, "{no}");
+        // D-168: two steps on two CLIs do not wait for each other's session.
+        r.under_review(2, true);
+        assert!(review().is_ok(), "a session under review does nothing");
+        assert_eq!(r.busy("claude-max"), 3, "no worker takes its place");
+        r.under_review(2, false);
+        assert!(review().is_err());
         q.set("claude-max", 0.99, H4);
         assert!(!review().unwrap_err().busy, "the rest is Chef's");
     }

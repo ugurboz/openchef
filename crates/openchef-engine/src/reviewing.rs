@@ -25,8 +25,6 @@ use crate::turn::TurnEnd;
 
 /// How often a busy reviewer is looked at again, and how long at most (D-167).
 const BUSY_POLL: Duration = Duration::from_secs(5);
-// shortcut: two steps may hold the session the other one's reviewer needs; the limit ends
-// that. Giving a step's session back during its review would do away with it.
 const BUSY_WAIT: Duration = Duration::from_mins(5);
 
 /// Validates a judging agent's answer: its structured output, else its final text.
@@ -157,10 +155,11 @@ impl Run<'_> {
                 let s = Stagnation::plain(why, String::new());
                 return self.stagnated(i, a, agent, live.take(), s).await;
             }
-            let (reviewer, review_attempt, found) = match self
-                .review_round(i, agent, round, &open, &mut level)
-                .await?
-            {
+            let router = &self.e.cfg.router;
+            router.under_review(a.id, true);
+            let outcome = self.review_round(i, agent, round, &open, &mut level).await;
+            router.under_review(a.id, false);
+            let (reviewer, review_attempt, found) = match outcome? {
                 Round::Skipped => {
                     self.claimed_fixed(index, round - 1, claimed).await?;
                     break;
