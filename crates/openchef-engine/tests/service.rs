@@ -4322,6 +4322,45 @@ async fn the_steps_leave_a_debate_turn_for_the_audit() {
     stop(&s).await;
 }
 
+/// D-161: a plain step of audited work gets no review of its own; the audit reads it, and
+/// hears that not every step was reviewed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plain_step_of_audited_work_is_left_to_the_audit() {
+    use openchef_core::AttemptRole::{Audit, Review};
+    let e = env().await;
+    let s = e.service();
+    let step = |title: &str, importance: &str| {
+        serde_json::json!({"title": title, "prompt": format!("write {title}.txt"),
+            "files": [format!("{title}.txt")], "size": "small",
+            "importance": importance, "reason": "r"})
+    };
+    let steps = [step("a", "high"), step("b", "normal")];
+    e.claude.push([
+        Turn::completed(serde_json::json!({"title": "T", "steps": steps}).to_string()),
+        writes("a"),
+        writes("b"),
+    ]);
+    e.codex.push([
+        Turn::completed(council_answer(&[])),
+        Turn::completed(review_answer(&[])),
+        Turn::completed(review_answer(&[])),
+    ]);
+    let t = s.pipeline(e.run("audited work"), false).await.unwrap();
+    e.wait_status(&t.id, TaskStatus::AwaitingApproval).await;
+    let _approved = s.approve(&t.id).await.unwrap();
+    e.wait_status(&t.id, TaskStatus::Done).await;
+    let attempts = e.store.attempts(&t.id).await.unwrap();
+    let judged: Vec<_> = attempts
+        .iter()
+        .filter(|a| matches!(a.role, Review | Audit))
+        .map(|a| (a.role, a.step_index))
+        .collect();
+    assert_eq!(judged, [(Review, 1), (Audit, 0)]);
+    let audit = e.codex.turns().pop().unwrap();
+    assert!(audit.contains("not every step was reviewed"), "{audit}");
+    stop(&s).await;
+}
+
 /// An auditor without a valid answer leaves its place to the next provider.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_next_provider_audits_when_one_gives_no_answer() {

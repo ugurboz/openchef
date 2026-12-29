@@ -160,7 +160,8 @@ Open the task in the TUI (`tab`, then `enter`) or follow it with
 
 OpenChef runs the step's `verify` command itself after the agent says it is done; a step
 counts as done only when it passes. An agent of a different provider reviews the step,
-and the branch is checked and audited as a whole at the end.
+and the branch is checked and audited as a whole at the end; with that audit, a step of
+normal importance needs no review of its own.
 
 In the TUI each running agent has a line under the conversation that says what it does
 at this moment. Press `↓` on an empty input, or type `/view`, to watch all of them live;

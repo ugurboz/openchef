@@ -4,7 +4,9 @@
 //! (D-151). Blockers and majors become one appended fix step (D-112); everything else goes
 //! to the report.
 
-use openchef_core::{Attempt, AttemptRole, AttemptStatus, Audit, Kind, Step, TaskStatus};
+use openchef_core::{
+    Attempt, AttemptRole, AttemptStatus, Audit, Importance, Kind, Step, TaskStatus,
+};
 use openchef_store::{FindingRow, NewAttempt};
 
 use crate::audit;
@@ -129,6 +131,15 @@ impl Run<'_> {
             }
             Some(_) | None => Ok(AfterSteps::Done),
         }
+    }
+
+    /// Whether nobody but the audit reads step `i`: a plain step of work whose audit is
+    /// due for more important parts (D-161).
+    pub(crate) fn left_to_the_audit(&self, i: usize) -> bool {
+        let whole = audit::importance(&self.task, &self.steps);
+        self.steps[i].importance <= Importance::Normal
+            && whole >= Importance::High
+            && self.depth(Level::new(whole)).audit
     }
 
     /// Whether step `i` is the audit's fix step: it gets no review of its own, it *is*
