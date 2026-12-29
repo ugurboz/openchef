@@ -45,6 +45,16 @@ impl Kitchen for DaemonKitchen {
         self.tools.heard(acting);
     }
 
+    fn ask_move(
+        &self,
+        conversation: i64,
+        question: String,
+        cancel: tokio_util::sync::CancellationToken,
+    ) -> BoxFuture<'static, Option<bool>> {
+        let tools = Arc::clone(&self.tools);
+        Box::pin(async move { tools.ask_move(conversation, question, cancel).await })
+    }
+
     fn turn_begins(&self) {
         self.tools.copies().begins();
     }
@@ -80,7 +90,12 @@ impl Kitchen for DaemonKitchen {
         self.router.chef().map_err(|e| e.reason)
     }
 
-    fn spec(&self, agent: &Agent, dir: Option<&std::path::Path>) -> Result<SessionSpec, String> {
+    fn spec(
+        &self,
+        agent: &Agent,
+        dir: Option<&std::path::Path>,
+        connectors: bool,
+    ) -> Result<SessionSpec, String> {
         std::fs::create_dir_all(&self.dir)
             .map_err(|e| format!("create {}: {e}", self.dir.display()))?;
         // The project Chef handles (D-089); its own folder when there is none or it is
@@ -101,7 +116,23 @@ impl Kitchen for DaemonKitchen {
                 .collect(),
             ask_rules: Vec::new(),
             web_access: false,
-            own_setup: true,
+            own_setup: Some(openchef_runtime::OwnSetup {
+                connectors,
+                after: Some(openchef_runtime::ToolHook {
+                    tools: [
+                        "say",
+                        "approve",
+                        "deny",
+                        "answer",
+                        "set_project",
+                        "use_connectors",
+                    ]
+                    .map(|t| format!("{}{t}", super::actor::CHEF_TOOLS))
+                    .to_vec(),
+                    command: self.exe.clone(),
+                    args: vec!["mcp".to_owned(), "turn-ends".to_owned()],
+                }),
+            }),
             env: crate::env::session_env(&self.env, self.pools.get(&agent.pool)),
             approver: Arc::clone(&self.tools) as Arc<dyn openchef_runtime::Approver>,
             ask_user: Some(openchef_runtime::McpServer {
@@ -172,6 +203,7 @@ impl Kitchen for DaemonKitchen {
                         if ended.iter().any(|e| e == id.as_str())
                             && let Ok(r) = s.report(&id).await
                         {
+                            add_plan(&mut view, &d);
                             add_answers(&mut view, &r, DIGEST_ANSWER);
                             // A session opened since does not know their language (#600).
                             if let Some(words) = user_wrote(s, d.task.conversation).await {

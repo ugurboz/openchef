@@ -267,7 +267,10 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   failure ends the turn as `protocol`. Usage counts both prompts. The final answer is
   the agent text after the last tool call. `linerpc.Peer.Barrier` makes the adapter wait
   until every update read before the response was routed, so no chunk is lost or
-  credited to the next turn.
+  credited to the next turn. (2026-12-28) Two repair prompts, not one: agy ends a turn
+  whose command was refused with no answer, which used the one up, and the plan that
+  came next was lost for one quote. The prompt quotes the words before the mistake, and
+  a backslash JSON has no escape for is a plain one.
 - **Challenge (self-review):** a new dependency for one runtime. It is small, has no
   transitive network or cgo use, and the engine can reuse it to double-check native
   schema output.
@@ -813,7 +816,7 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   `done` after its last step.
 
 ## D-038 — Review loop: another provider, located findings, bounded fix rounds
-*2026-11-28 · R5.2*
+*2026-11-28 · R5.2 · amended by D-161*
 
 - **Context:** after a pipeline step passes verification, a reviewer reads its diff and
   the implementer fixes what it finds (§7.5 phase 4). Go stopped before M5; nothing to
@@ -932,7 +935,7 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   even by `retry`: a person who wants more debate raises the limit.
 
 ## D-041 — Team mode: scope-derived dependencies, worker tasks, a stateless merge queue
-*2026-11-28 · R5.5*
+*2026-11-28 · R5.5 · amended by D-150*
 
 - **Context:** §8.1 `team` mode (independent steps in parallel, a merge queue) and
   `openchef merge`. Go never had team mode; nothing to port. The engine drives one task
@@ -966,7 +969,7 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   queue from branches. `pipeline` gains `--mode` and `--importance` (#52).
 
 ## D-042 — Integration audit: whole-task review, blockers fixed by one appended step
-*2026-11-30 · R5.6*
+*2026-11-30 · R5.6 · amended by D-151*
 
 - **Context:** §7.5 phase 5: after the last step of a `high`/`critical` task, the task's
   verification runs on the integration branch and a reviewer from a provider that wrote
@@ -1678,7 +1681,7 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   R7.O3b.
 
 ## D-063 — Chef's economy ladder, steps 3 and 4, and coming back home
-*2026-12-04 · lead decision (R7.O3b; #107 C1b)*
+*2026-12-04 · lead decision (R7.O3b; #107 C1b) · amended by D-149*
 
 - **Context:** R7.C1b gave the ladder two steps (slow heartbeat, triggers only). Chef
   should also spend less per turn before its pool runs out, and return to its own model
@@ -2832,6 +2835,12 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
     loops hands planning to another CLI as one out of quota does, and Chef's `reassign`
     moves a silent planner at once. Found live: a planner stopped mid-answer, Chef saw
     it after three minutes and its `reassign` was refused.
+  - (2026-12-28) A pick that cannot run from the start is said too: `start_task` answers
+    who does the work instead and why, and the task's log has it. Found live: Chef told
+    the user that Haiku does it while OpenCode did, as Claude's window was nearly used up.
+  - (2026-12-28) Only a retry in which an agent finished a turn counts towards the two;
+    all of them together end at five. Found live: OpenCode listed two models it could not
+    run, both retries went to them, and the task was the user's, who was away.
 - **Cost:** a user who names a model in words only (not with the pin) can see the work
   finish on another one when theirs runs out; the failover is shown and reported.
 
@@ -3031,7 +3040,8 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
 - **Decision:** `settings/get` adds `listed`, row by row: what each row's CLI lists, from
   the catalog Chef's `list_models` reads (D-092). It never waits for a CLI: a list not
   read yet says `reading the list…` while one read runs in the background, and a failed
-  read is kept as long as a listing (an hour), so it is not read again on every call.
+  read is kept too (for five minutes since 2026-12-28; before, as long as a listing, an
+  hour), so it is not read again on every call.
   Chef's row lists nothing, and the ACP row says each ACP agent lists its own models.
   A runtime's agent with no `model` runs any model its row pins, as it runs Chef's pick;
   an agent that names another model stays out. `settings/set` accepts a listed model
@@ -3053,6 +3063,11 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   OpenChef's own lines in Chef's name (it waits for quota, it keeps failing) are marked
   in the store and answer nothing.
 - **Cost:** an answer given in a conversation counts for every message before it there.
+- **Note (2026-12-28):** what Chef heard of its tasks was in memory only too. In a trial a
+  task was done 15 s before the daemon was killed: the next Chef never merged it and told
+  the user that all the work was in. At its start the daemon now also hands Chef the tasks
+  that ended or stopped in the last day with nothing of Chef's after it in their
+  conversation. The same limit holds: whatever Chef said there later counts for them.
 
 ## D-123 — A change another task brought in after a conflict counts as merged
 *2026-12-20 · maintainer · extends D-110*
@@ -3582,3 +3597,254 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   OpenCode, and quotes with `'` for Qwen Code. The user sees the shell in the request. A check
   from the approved plan is no longer recognised as such there, as for Claude and Codex.
   macOS and Linux stay as they are.
+
+## D-149 — Chef is woken only when there is something to decide
+*2026-12-28 · maintainer · amends D-046, D-063*
+
+- **Context:** the same large job cost more of the Claude quota through OpenChef than plain
+  Claude Code (about 1.20 against 0.86 million weighted tokens), also when other CLIs wrote
+  all the code. Chef itself was the cost: each turn reads its whole session again (52,000 to
+  140,000 tokens). Over four live jobs 37 turns began because a step had started or
+  finished, and 32 of them did nothing. On a pool that was already low, Chef opened its
+  strongest model and moved to the cheaper one two minutes later, twice in one job; in
+  another it wrote a summary and opened a new session only to think one level lower.
+- **Options:** (a) step boundaries wake nobody; (b) one digest per finished step; (c) a
+  cheaper model for the small turns, in a session of its own.
+- **Challenge:** two of the five useful turns sent the implementer something that mattered.
+  But the heartbeat looks at running work anyway, and Chef reads the whole change before it
+  merges. (b) keeps most of the cost. (c) decides without what the conversation said, and
+  is a second Chef to keep in step.
+- **Decision:** (a). A session opens on the ladder's agent for the pool as it is then. A
+  lower effort alone never replaces an open session; the next one that opens anyway takes
+  it. Chef takes the strong models of other CLIs before those of its own, and is told that
+  each step costs its whole session. The same job then cost 0.68 million (the first run).
+- **Consequences:** Chef sees a step's result at the next heartbeat (5 minutes, 15 on a
+  yellow pool) or at the end of the task, not at once.
+
+## D-150 — Team mode really runs side by side
+*2026-12-28 · maintainer · amends D-041, D-108*
+
+- **Context:** the user turned the parallel mode on and expected parallel work. No live job
+  had used it, and it could not have helped. The planner was told that its steps run one
+  after another, so it wrote a chain. Two steps with different files started together even
+  when one needed the other's code, because only shared files made a step wait. And Chef
+  picks one model for a pipeline: with that CLI full, every other step waited for it.
+- **Options for what waits for what:** (a) the planner names, in `files`, a file of the step
+  it needs; (b) each step says which earlier steps it builds on, beside the overlap rule.
+- **Challenge:** D-041 turned declared dependencies down as a schema change that a planner
+  must get right. (a) avoids the change, but the same list tells the agent where to work and
+  the auditor what the step's scope was. With (b) a forgotten entry falls back to what
+  happened before: the step's check fails and it runs again on the joined work.
+- **Decision:** (b): `builds_on` in the plan and in `steps` (migration 0029), added to the
+  overlap rule. The planner of a team task hears that steps run side by side and how to
+  divide the work. A step of a team task whose CLI is full goes to another CLI when the pick
+  was Chef's; the user's own pin still holds. Chef gives work of several parts to one
+  pipeline when the user chose team mode.
+- **Consequences:** plans of older versions have no `builds_on` and behave as before. Chef's
+  `add_step` and `remove_step` renumber it. The plan box shows what a step waits for in team
+  mode only.
+
+## D-151 — With no other provider free, a new session of the same one audits
+*2026-12-28 · maintainer · amends D-042*
+
+- **Context:** in two live jobs only one worker CLI had quota. Every review and the final
+  audit were skipped, so Chef read the whole change itself. That was 57 to 69 % of all it
+  spent, and it is the one session that pays its whole context again on each step.
+- **Options:** (a) as before; (b) a new session of the provider that wrote the work audits;
+  (c) it also reviews each step.
+- **Challenge:** D-038 turned the same provider down because it shares the author's blind
+  spots. Tried on the unfixed code of both jobs, with the known defects as the measure: a new
+  Gemini session, told to go through the rules one by one, found 4 of 4 in the first, where
+  Chef had found 3, and 2 of 5 in the second, with two real ones nobody had listed. It
+  missed defects that only show when the program runs under load. (c) costs one session per
+  step for what one reading of the whole finds.
+- **Decision:** (b), only when no other provider can audit, and after those that failed. The
+  log says that a new session of the same agent reads the work. An auditor of steps nobody
+  reviewed gets the rule-by-rule instructions, whoever it is. Chef does not read the whole
+  change again after an audit.
+- **Consequences:** a job on one CLI takes 1 to 6 minutes longer, and the fixes of what the
+  audit finds come on top. The skipped step reviews are still reported. In the first full
+  run (D-150's job again) the audit took 41 seconds and found that `serve` did not start: two
+  steps written at the same time had named one function differently. Chef spent 0.21 million
+  instead of 0.44. The planner now gives such a name in both steps.
+
+## D-152 — The last step of a pipeline has a test that starts the program
+*2026-12-28 · maintainer*
+
+- **Context:** in D-150's first job every test passed and `serve` did not start: the tests
+  imported its parts. Only the audit found it, and work of normal importance has no audit.
+- **Options:** (a) the planner plans such a test; (b) OpenChef starts the program itself;
+  (c) OpenChef says so to whoever writes the last step, and to its reviewer and the auditor.
+- **Challenge:** (a) alone was tried live: the planner left it out, and neither the
+  implementer nor the reviewer had been told. (b) needs to know how each kind of program is
+  started, used and stopped, which the agent that wrote it knows best.
+- **Decision:** (c), with (a) so that the plan has a place for it. The last step's text says
+  that something people start needs a test that starts it as they do, in its own process, and
+  uses it once. Without one the reviewer and the auditor report a major, unless the
+  implementer said why it cannot run here.
+- **Consequences:** one more test in such work. Nothing changes for work nobody starts, and
+  for a single task without a plan.
+
+## D-153 — A plan may name the CLI of a step
+*2026-12-28 · maintainer · amends D-092*
+
+- **Context:** "one part by Codex, the other by Gemini" was asked in a live job. Chef can
+  choose one model for a pipeline, so the names went into the steps' prompts, where the
+  router does not look: one part went to a third CLI.
+- **Options:** (a) one task for each CLI; (b) Chef moves the steps while they run; (c) the
+  plan names the CLI of a step.
+- **Challenge:** (a) loses the common plan, its joined work and its audit. (b) throws away
+  what the first agent did. (c) is a schema change, and a planner might name CLIs nobody
+  asked for.
+- **Decision:** (c): `cli` in the plan and in `steps` (migration 0030), `null` unless the goal
+  says who does the part. The planner hears which CLIs there are. For that step it takes the
+  place of Chef's pick: spent, the step goes to another CLI and the task says so; busy, the
+  step waits, in team mode too. The user's own pin still wins, and a name nobody here has
+  changes nothing.
+- **Consequences:** the plan box and `openchef plan` show it, and Chef's `edit_plan` can set
+  it. Reviews are routed as before, to another provider than the step's.
+
+## D-154 — CI checks what the documentation points at
+*2026-12-28 · maintainer*
+
+- **Context:** agents take what the repository says for true. `AGENTS.md` still told them to
+  port Go tests first and to clone the Go version, months after the port. The architecture
+  listed OpenCode as planned, left Cursor and the registry agents out, and named two folders
+  that do not exist. Nobody noticed, because nothing reads these files but agents. (Prompted
+  by OpenAI's article on harness engineering, which checks its documents in CI.)
+- **Options:** (a) read them again from time to time; (b) a regular agent run that compares
+  them with the code; (c) a script in CI for what a program can decide.
+- **Challenge:** (c) finds a wrong path or number, not a sentence that is no longer true.
+  (b) finds those and costs a session each time.
+- **Decision:** (c), `scripts/check_docs.py`, in the Lint job, also for changes of documents
+  only: every decision named anywhere has its one entry, every relative link leads to a file,
+  and every path in `AGENTS.md` and the architecture exists. Its messages say what to do.
+  (b) by hand, before a release.
+- **Consequences:** a file moved or removed fails CI until the two documents say so.
+
+## D-155 — With work in hand, Chef changes its agent only with the user's yes
+*2026-12-28 · maintainer*
+
+- **Context:** with 5 % of the pool left, the ladder moved Chef to the cheaper model in the
+  minute a big task ended (live, 2026-12-28). The new session read the work again: a third of
+  what Chef spent on the job, more than the cheaper model saved.
+- **Options:** (a) never move during work; (b) move when the rest of the work pays for it;
+  (c) ask the user.
+- **Challenge:** (a) also stops a user who picks another model on the screen. (b) needs to know
+  how much work is left, and nobody does.
+- **Decision:** (c). Work is in hand while a task plans, waits for approval, runs, is reviewed
+  or waits for quota, and until the user heard how it ended. A question then says from which
+  model to which and why: move now, or when the work is done. Without an answer, also while
+  the user is away, Chef stays and moves by itself afterwards. A choice in `/model` or `/chef`
+  asks at once. An empty pool, a CLI turned off and a failed session still move Chef without a
+  question, because it could not work on.
+- **Consequences:** a low pool can run out under Chef, which then hands over as before (D-062).
+
+## D-156 — Chef's last message ends its turn
+*2026-12-28 · maintainer*
+
+- **Context:** every step Chef takes reads its whole session again. A decision and the message
+  about it were two steps, and a third followed whose text nobody sees: a tenth of what Chef
+  spent on a big job.
+- **Options:** (a) say so in its role; (b) interrupt the turn from outside; (c) a hook of the
+  CLI.
+- **Challenge:** (a) cannot work: a CLI asks the model again after every tool. (b) races with
+  that request and leaves an aborted one in the session.
+- **Decision:** (c). `say`, `approve`, `deny` and `answer` take `finished`. When the turn may
+  end, the daemon's answer says so, and a `PostToolUse` hook that OpenChef gives Claude Code
+  for Chef's session (`openchef mcp turn-ends`) stops the turn. The daemon decides, not the
+  hook: never while the user wrote something Chef may not have read, or while another request
+  waits for it. A message sent together with a decision that OpenChef refused is not said:
+  Chef reads why first.
+- **Consequences:** Chef on another CLI, or with hooks turned off, takes one step more, as
+  before.
+
+## D-157 — The message that wakes Chef carries the waiting plan
+*2026-12-28 · maintainer*
+
+- **Context:** the digest named one step of a plan that waits for approval. Chef fetched the
+  whole plan: one step more, and all its instructions stayed in its session.
+- **Options:** (a) the whole plan in the digest; (b) the titles; (c) a short form.
+- **Challenge:** (a) saves only the step. (b) made Chef present and rewrite plans it had not
+  read.
+- **Decision:** (c): of each step its title, files, check, CLI, what it builds on and the
+  start of its instructions. `task_status` still has all of it, and `edit_plan` refuses
+  instructions that are only the start of the present ones. A finished task names the branch
+  it lands on, so merging and telling the user fit in one step.
+- **Consequences:** Chef judges the instructions by their start unless it asks for more.
+
+## D-158 — Chef sees the user's skills with short descriptions
+*2026-12-28 · maintainer*
+
+- **Context:** a new session of Chef listed 170 skills with their descriptions, a fifth of
+  what it read before its first word.
+- **Options:** (a) names only; (b) a smaller budget for the descriptions; (c) as it is.
+- **Challenge:** with (a) a small trial picked a weaker skill than with descriptions.
+- **Decision:** (b), 14,000 characters: every name, and a line on what it is for. Someone with
+  few skills sees their descriptions whole.
+- **Consequences:** a skill whose use shows only far into its description may be missed; the
+  user can name it.
+
+## D-159 — Chef opens a council by itself only for critical, open questions
+*2026-12-29 · maintainer*
+
+- **Context:** Chef could plan by council whenever the work was high or critical (D-101). It
+  calls most big jobs high, so a job that was fully specified got one: the plans and votes
+  cost as much as a third of the whole plain job, and Chef carried the texts through the rest.
+- **Options:** (a) only when the user asks; (b) also for critical work with two approaches that
+  lead to very different results; (c) as it was.
+- **Challenge:** (a) takes a decision from Chef that sometimes pays off.
+- **Decision:** (b). `/council` and a request in words work as before.
+- **Consequences:** a wrong approach to important work is caught by the plan's approval, the
+  reviews and the audit, not by a second plan.
+
+## D-160 — The user's connectors load when the work needs one
+*2026-12-29 · maintainer*
+
+- **Context:** Chef on Claude has the user's connectors (D-133). With many of them, their
+  names and instructions added 15,000 tokens to its session during the first turns, and every
+  later step read them again, though most work needs none.
+- **Options:** (a) as it was; (b) off, with a setting; (c) Chef loads them itself.
+- **Challenge:** (b) takes an ability away from whoever does not know the setting. With (c)
+  Chef could say that it has no access instead of loading them.
+- **Decision:** (c): `use_connectors` ends the turn, the same session goes on in a new process
+  with them, and the next turn starts by itself. The role and the tool say what they bring,
+  and that Chef calls it before it says that something is missing. The conversation keeps
+  them. Each use is asked for as before.
+- **Consequences:** the first use in a conversation takes some seconds longer. In the trial a
+  short talk took 36,000 instead of 52,000 tokens per step, and Chef loaded them by itself.
+
+## D-161 — A plain step of audited work is read by the audit alone
+*2026-12-29 · maintainer*
+
+- **Context:** a pipeline step was reviewed by another agent, and the audit read the whole
+  change again. In the last big trial checking cost more tokens than writing the code.
+- **Options:** (a) no critique of the plan below `critical`; (b) no review of `normal` and
+  `low` steps in work that gets an audit; (c) no step reviews at all in such work.
+- **Challenge:** counted over 13 trials with 86 reviewed steps. (a) would have lost three
+  real defects in the last trial alone, found before any code was written. (c) would have
+  lost 7 blockers and 8 majors in 24 `high` steps. For (b), 13 reviews had found no blocker
+  and one major, for 476,000 tokens.
+- **Decision:** (b), when the plan or the task makes the audit `high` or `critical`. The
+  audit hears that not every step was reviewed and reads the change with that in mind. Work
+  without such an audit keeps the review of its `normal` steps.
+- **Consequences:** a defect in a plain step is found at the end, not before the next step
+  builds on it. When nobody can audit, nobody but Chef has read that step; Chef is told so.
+
+## D-162 — An agent whose account refused its model gets no work while another can come free
+*2026-12-29 · maintainer · amends D-108*
+
+- **Context:** an account may lack a model that its CLI offers. The router passed over such an
+  agent for half an hour while another could work. Two ways round were seen live: with the
+  others busy the refused one was taken again, and Chef's pick of the refused model held. Each
+  time the step failed at once and stopped the whole task until Chef started it anew.
+- **Options:** (a) turn the CLI off after a refusal; (b) wait for a busy agent, and treat a
+  refused pick of Chef as a spent one.
+- **Challenge:** (a) takes away the CLI's other models, which may work, and needs somebody to
+  turn it on again.
+- **Decision:** (b). The user's own pick is tried again, and so is the refused agent when the
+  others are out of quota: the account may have changed.
+  A step whose agent is refused goes to the next agent by itself, as when an agent cannot
+  start, if no file changed and another can take it within minutes.
+- **Consequences:** a step waits for a session instead of failing. After a change of the plan
+  Chef's pick of that model can stay passed over for up to half an hour.

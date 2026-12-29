@@ -16,21 +16,24 @@ pub(super) fn triggers(ev: &Event) -> bool {
     match ev.kind {
         EventKind::AttemptStarted
         | EventKind::AttemptEnded
-        | EventKind::StepStarted
-        | EventKind::StepFinished
         | EventKind::Stagnated
         // Requests and decisions: Chef decides its own (D-046) and tells the user
         // about theirs (#172).
         | EventKind::ApprovalRequested
-        | EventKind::ApprovalDecided => true,
+        | EventKind::ApprovalDecided
+        // Which tasks are under way (D-155); only some wake Chef.
+        | EventKind::TaskStatus => true,
         EventKind::Agent => matches!(
             ev.runtime.as_ref().map(|r| &r.body),
             Some(EventBody::ToolCall(_))
         ),
-        EventKind::TaskStatus => wakes(ev) || ends(ev),
         // A CLI ran another model than Chef chose (D-097, #497 c).
         EventKind::Notice => model_swap(ev).is_some(),
-        EventKind::VerifyStarted
+        // A step that begins or ends asks nothing of Chef, and a turn reads its whole
+        // session again: the heartbeat looks, and the task's end wakes it (D-149).
+        EventKind::StepStarted
+        | EventKind::StepFinished
+        | EventKind::VerifyStarted
         | EventKind::VerifyFinished
         | EventKind::ReviewStarted
         | EventKind::ReviewFinished
@@ -54,15 +57,18 @@ pub(super) fn wakes(ev: &Event) -> bool {
     ev.status
         .as_deref()
         .and_then(|s| s.parse::<TaskStatus>().ok())
-        .is_some_and(|s| {
-            matches!(
-                s,
-                TaskStatus::Done
-                    | TaskStatus::Failed
-                    | TaskStatus::NeedsAttention
-                    | TaskStatus::AwaitingApproval
-            )
-        })
+        .is_some_and(wakes_chef)
+}
+
+/// Whether Chef hears of a task that is now `status`: it ended or waits for someone.
+const fn wakes_chef(status: TaskStatus) -> bool {
+    matches!(
+        status,
+        TaskStatus::Done
+            | TaskStatus::Failed
+            | TaskStatus::NeedsAttention
+            | TaskStatus::AwaitingApproval
+    )
 }
 
 /// Whether a task's new status leaves none of its attempts running, whether or not each
@@ -91,6 +97,50 @@ pub(super) struct Taken {
     pending: BTreeSet<String>,
     notes: Vec<String>,
     ended: BTreeSet<String>,
+}
+
+/// The question whether Chef may leave its session for `to` while work is in hand
+/// (D-155). Dropped, it goes from the user's screen.
+pub(super) struct MoveQuestion {
+    to: Agent,
+    conversation: i64,
+    cancel: CancellationToken,
+    /// Settled, and whether with a yes.
+    now: Option<bool>,
+}
+
+impl Drop for MoveQuestion {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+    }
+}
+
+/// How the turn under way ends (D-156).
+#[derive(Default)]
+pub(super) struct LastWords {
+    /// What Chef said last.
+    said: Option<String>,
+    /// The tool of a call that was refused or went another way, and why: Chef may not
+    /// have read it.
+    unread: Option<(String, String)>,
+    /// The CLI was told to end the turn.
+    over: bool,
+}
+
+/// The agent Chef should be on instead of its session's.
+struct Wanted {
+    home: Agent,
+    to: Agent,
+    why: String,
+}
+
+/// A request that waits for a decision.
+pub(super) struct Waits {
+    task: String,
+    agent: String,
+    until: time::OffsetDateTime,
+    /// Chef decides it.
+    chef: bool,
 }
 
 /// The heartbeat's trigger: it has its own clock.
@@ -162,9 +212,16 @@ pub(super) struct Actor {
     pub(super) asked_to_tell: BTreeSet<String>,
     /// Running attempts: their task, where they belong (`task step N`) and their agent.
     pub(super) attempts: BTreeMap<i64, (String, String, String)>,
-    /// Requests waiting for a decision: their task, agent and expiry. An attempt whose
+    /// The tasks under way: planned, waiting for their approval or for quota, running or
+    /// reviewed.
+    pub(super) working: BTreeSet<String>,
+    /// What the user is asked, or was, about a move (D-155).
+    pub(super) question: Option<MoveQuestion>,
+    /// The way back to this actor for what it waits for elsewhere.
+    pub(super) me: mpsc::WeakSender<Command>,
+    /// Requests waiting for a decision. An attempt whose
     /// agent waits for one is not stalled (#206).
-    pub(super) deciding: BTreeMap<i64, (String, String, time::OffsetDateTime)>,
+    pub(super) deciding: BTreeMap<i64, Waits>,
     /// Attempts already reported as stalled; cleared when they speak again.
     pub(super) stalled: BTreeSet<i64>,
     /// The user's open requests, told in the conversation (#172).
@@ -186,6 +243,10 @@ pub(super) struct Actor {
     /// The conversations the open session already knows; another one is briefed with
     /// where it left off (D-089).
     pub(super) briefed: BTreeSet<i64>,
+    /// The conversations whose sessions have the user's connectors (D-160).
+    pub(super) connected: BTreeSet<i64>,
+    /// The open session goes on in a new process, with them, at the next turn.
+    pub(super) reopen: bool,
     /// Stops the turn under way (the daemon stopping).
     pub(super) stop: CancellationToken,
     /// Reaches the turn under way.
@@ -194,6 +255,7 @@ pub(super) struct Actor {
     pub(super) doing: Doing,
     /// When Chef last spoke in each conversation since its last turn that answered.
     pub(super) spoke: HashMap<i64, Instant>,
+    pub(super) words: LastWords,
     pub(super) status: Status,
 }
 
@@ -215,7 +277,10 @@ impl Actor {
                             self.wait_until = None;
                         }
                     }
-                    Some(Command::Unanswered(left)) => self.left_unanswered(left),
+                    Some(Command::Left(said, tasks)) => {
+                        self.left_untold(&tasks);
+                        self.left_unanswered(said);
+                    }
                     Some(Command::Status(reply)) => {
                         let mut status = self.status.clone();
                         status.doing.clone_from(
@@ -240,11 +305,11 @@ impl Actor {
                         let _held = reply.send(());
                     }
                     Some(Command::Moved(said)) => self.goes_on_in(said),
-                    Some(Command::Spoke(conversation)) if self.busy => {
-                        let _before = self.spoke.insert(conversation, Instant::now());
+                    Some(Command::Connect(reply)) => {
+                        // The caller may have gone; they load either way.
+                        let _sent = reply.send(self.connect());
                     }
-                    // Outside a turn there is nothing it could answer.
-                    Some(Command::Spoke(_)) => {}
+                    Some(Command::Words(words)) => self.heard_words(words),
                     Some(Command::Nominate(agent, reason)) => {
                         self.status.successor = Some((agent, reason));
                     }
@@ -252,7 +317,9 @@ impl Actor {
                         self.rechecked = None;
                         // A Chef waiting for an agent looks again now.
                         self.wait_until = self.wait_until.map(|_| Instant::now());
+                        self.chosen_anew();
                     }
+                    Some(Command::MoveAnswered(to, now)) => self.move_answered(&to, now),
                     Some(Command::Ran(key, reply)) => {
                         drop(reply.send(self.acted.get(&key).cloned()));
                     }
@@ -265,15 +332,7 @@ impl Actor {
                         let _sent = reply.send(asked && !ended);
                     }
                     Some(Command::Acted(key, done, reply)) => {
-                        // Only a turn's calls can be repeated by its retry.
-                        if self.busy {
-                            // A task that ended while this turn ran is told now; the
-                            // next turn's note would only say so again.
-                            if key.starts_with("say ") {
-                                self.untold.retain(|t| !key.contains(t.as_str()));
-                            }
-                            self.acted.insert(key, done);
-                        }
+                        self.has_acted(key, done);
                         // The caller may have gone; the call is recorded either way.
                         let _held = reply.send(());
                     }
@@ -306,6 +365,97 @@ impl Actor {
         }
     }
 
+    /// A call of the turn under way went through; only its retry can repeat it.
+    fn has_acted(&mut self, key: String, done: String) {
+        if !self.busy {
+            return;
+        }
+        // A task that ended while this turn ran is told now; the next turn's note would
+        // only say so again.
+        if key.starts_with("say ") {
+            self.untold.retain(|t| !key.contains(t.as_str()));
+        }
+        // Asked again, and this time it went through.
+        let tool = key.split(' ').next();
+        if self.words.unread.as_ref().map(|(t, _)| t.as_str()) == tool {
+            self.words.unread = None;
+        }
+        self.acted.insert(key, done);
+    }
+
+    /// Chef needs the user's connectors: its session goes on with them at the next turn,
+    /// which starts by itself. The conversation keeps them.
+    fn connect(&mut self) -> Connectors {
+        let claude = self.agent.as_ref().is_some_and(|a| a.runtime == "claude");
+        let (true, true, Some(c)) = (claude, self.busy, self.conversation()) else {
+            return Connectors::None;
+        };
+        if !self.connected.insert(c) {
+            return if self.reopen {
+                Connectors::Loading
+            } else {
+                Connectors::Loaded
+            };
+        }
+        self.reopen = true;
+        self.want(format!(
+            "the user's connectors are loaded in conversation {c}: go on with what you needed them for"
+        ));
+        Connectors::Loading
+    }
+
+    fn heard_words(&mut self, words: Words) {
+        match words {
+            Words::Spoke(conversation, text) if self.busy => {
+                let _before = self.spoke.insert(conversation, Instant::now());
+                self.words.said = Some(text);
+            }
+            // Outside a turn there is nothing it could answer.
+            Words::Spoke(..) => {}
+            Words::MustRead(tool, why) => self.must_read(tool, why),
+            Words::Unread(reply) => {
+                let what = self.words.unread.take();
+                // The caller may have gone; it was told either way.
+                let _sent = reply.send(what.map(|(tool, why)| format!("{tool}: {why}")));
+            }
+            Words::Ends(decided, reply) => {
+                // The caller may have gone; the turn then goes on by itself.
+                let _sent = reply.send(self.turn_ends(decided));
+            }
+        }
+    }
+
+    /// A call of this turn was refused or went another way than asked for.
+    fn must_read(&mut self, tool: String, why: String) {
+        if !self.busy {
+            return;
+        }
+        if self.words.over {
+            // The user was told before it ran, and this turn reads nothing more.
+            self.want(format!(
+                "your call {tool} went another way after your last message ({}): tell the user \
+                 what is true",
+                one_line(&why)
+            ));
+        } else {
+            self.words.unread = Some((tool, why));
+        }
+    }
+
+    /// Whether the turn may end with the call under way, which decided the request
+    /// `decided`: not while the user wrote something, another request waits for Chef or it
+    /// has a refusal to read.
+    fn turn_ends(&mut self, decided: Option<i64>) -> bool {
+        let here = self.conversation();
+        let wrote = self.said.iter().any(|m| Some(m.conversation) == here);
+        let asked = |(id, w): (&i64, &Waits)| w.chef && Some(*id) != decided;
+        let ends =
+            self.busy && !wrote && self.words.unread.is_none() && !self.deciding.iter().any(asked);
+        // Only Claude has the hook; elsewhere Chef reads on and sees what comes back.
+        self.words.over |= ends && self.agent.as_ref().is_some_and(|a| a.runtime == "claude");
+        ends
+    }
+
     /// `set_project` moved the work. The moving turn's session stays confined to the old
     /// folder (#459): the next turn opens one in the project and goes on with `said`,
     /// before anything the user wrote elsewhere meanwhile.
@@ -319,6 +469,24 @@ impl Actor {
         // The turn that moved the work still runs in the old folder.
         self.kitchen.heard(None);
         self.said.insert(0, said);
+    }
+
+    /// Tasks that stopped or ended while the last daemon went down: its Chef heard of them
+    /// in memory only, and a done task nobody tells of is never merged.
+    fn left_untold(&mut self, tasks: &[openchef_core::Task]) {
+        for t in tasks.iter().filter(|t| wakes_chef(t.status)) {
+            // One this daemon parked at its own start is heard of already.
+            let id = t.id.as_str();
+            if self.ended.contains(id) || self.taken.ended.contains(id) {
+                continue;
+            }
+            self.notes.push(format!(
+                "the daemon stopped before you told the user about task {}: you may have \
+                 acted on it already, so look at it before you do",
+                t.id
+            ));
+            self.task_stopped(&t.id, t.status.as_str());
+        }
     }
 
     /// Messages the daemon stopped on. That turn may have acted before it was stopped, and
@@ -355,15 +523,24 @@ impl Actor {
     }
 
     /// A task ended or waits for someone.
-    fn task_stopped(&mut self, ev: &Event) {
-        self.ended.insert(ev.task.to_string());
-        self.asked_to_tell.remove(ev.task.as_str());
-        let status = ev.status.as_deref().unwrap_or_default();
+    fn task_stopped(&mut self, task: &openchef_core::TaskId, status: &str) {
+        self.ended.insert(task.to_string());
+        self.asked_to_tell.remove(task.as_str());
         // A plan that waits shows itself in a box.
-        if status != TaskStatus::AwaitingApproval.as_str() && !self.untold.contains(&ev.task) {
-            self.untold.push(ev.task.clone());
+        if status != TaskStatus::AwaitingApproval.as_str() && !self.untold.contains(task) {
+            self.untold.push(task.clone());
         }
-        self.want(format!("task {} {status}", ev.task));
+        self.want(format!("task {task} {status}"));
+    }
+
+    /// Keeps which tasks are under way.
+    fn under_way(&mut self, ev: &Event) {
+        if ends(ev) {
+            self.forget_attempts(ev.task.as_str());
+            self.working.remove(ev.task.as_str());
+        } else {
+            self.working.insert(ev.task.to_string());
+        }
     }
 
     pub(super) fn event(&mut self, ev: &Event) {
@@ -372,14 +549,15 @@ impl Actor {
             ev.task,
             ev.step.map_or_else(|| "?".to_owned(), |s| s.to_string())
         );
-        if ev.kind == EventKind::TaskStatus && ends(ev) {
-            self.forget_attempts(&ev.task.to_string());
+        if ev.kind == EventKind::TaskStatus {
+            self.under_way(ev);
         }
         match ev.kind {
             EventKind::AttemptStarted => {
                 if let Some(a) = ev.attempt {
                     self.work_began();
                     let agent = ev.agent.clone().unwrap_or_default();
+                    self.working.insert(ev.task.to_string());
                     self.attempts.insert(a, (ev.task.to_string(), place, agent));
                 }
             }
@@ -388,14 +566,6 @@ impl Actor {
                     self.attempts.remove(&a);
                     self.stalled.remove(&a);
                 }
-            }
-            EventKind::StepStarted | EventKind::StepFinished => {
-                let what = if ev.kind == EventKind::StepStarted {
-                    "started"
-                } else {
-                    "finished"
-                };
-                self.want(format!("{place} {what}"));
             }
             EventKind::Stagnated => {
                 let why = ev.message.clone().unwrap_or_default();
@@ -417,7 +587,12 @@ impl Actor {
             EventKind::ApprovalRequested => {
                 if let Some(a) = ev.approval.as_ref() {
                     self.user_waits.requested(a, Instant::now());
-                    let waits = (a.on(), a.agent.clone(), a.expires_at);
+                    let waits = Waits {
+                        task: a.on(),
+                        agent: a.agent.clone(),
+                        until: a.expires_at,
+                        chef: a.chef,
+                    };
                     self.deciding.insert(a.id, waits);
                 }
                 if let Some(a) = ev.approval.as_ref().filter(|a| a.chef) {
@@ -447,9 +622,13 @@ impl Actor {
                     }
                 }
             }
-            EventKind::TaskStatus if wakes(ev) => self.task_stopped(ev),
+            EventKind::TaskStatus if wakes(ev) => {
+                self.task_stopped(&ev.task, ev.status.as_deref().unwrap_or_default());
+            }
             EventKind::Notice => self.noticed(ev),
             EventKind::TaskStatus
+            | EventKind::StepStarted
+            | EventKind::StepFinished
             | EventKind::VerifyStarted
             | EventKind::VerifyFinished
             | EventKind::ReviewStarted
@@ -560,14 +739,14 @@ impl Actor {
         }
         // An expired request settles by itself, even if its event was lost.
         let wall = time::OffsetDateTime::now_utc();
-        self.deciding.retain(|_, (_, _, until)| *until > wall);
+        self.deciding.retain(|_, w| w.until > wall);
         let mut stalls = Vec::new();
         for (a, (task, place, agent)) in &self.attempts {
             let silent = heard.get(a).map_or(Duration::ZERO, |t| now - *t);
             let waiting = self
                 .deciding
                 .values()
-                .any(|(t, g, _)| t == task && g == agent);
+                .any(|w| w.task == *task && w.agent == *agent);
             if silent >= self.settings.stall_after && !waiting {
                 if !self.stalled.contains(a) {
                     stalls.push((
@@ -636,9 +815,9 @@ impl Actor {
                     self.switch(agent);
                     Session::Move(s, before, open)
                 }
-                None => Session::Open(s),
+                None => self.go_on(s),
             },
-            (None, None) => match self.kitchen.agent().and_then(|a| self.opener(a)) {
+            (None, None) => match self.on_the_ladder().and_then(|a| self.opener(a)) {
                 Ok((agent, open)) => {
                     self.switch(agent);
                     Session::New(open)
@@ -653,6 +832,7 @@ impl Actor {
         };
         let brief = self.brief(&said, !matches!(session, Session::Open(_)));
         self.busy = true;
+        self.words = LastWords::default();
         self.kitchen.turn_begins();
         self.in_flight.clone_from(&said);
         self.telling = std::mem::take(&mut self.untold);
@@ -914,10 +1094,128 @@ impl Actor {
         }
     }
 
+    /// The agent a new session opens on: Chef's home agent on the ladder's step now, so a
+    /// low pool does not pay for a session of the strongest model first (D-149).
+    fn on_the_ladder(&mut self) -> Result<Agent, String> {
+        let home = self.kitchen.agent()?;
+        let agent = self.desired(&home);
+        if agent != home && self.agent.as_ref() != Some(&agent) {
+            let (_, free) = self.kitchen.room(&home.pool);
+            let why = format!("{} has {:.0} % left", home.pool, free * 100.0);
+            self.kitchen
+                .moved(ChefMoveKind::LadderStep, &home, &agent, &why);
+            self.left.get_or_insert(home.name);
+        }
+        Ok(agent)
+    }
+
+    /// Whether work is in hand: a task is under way, or the user has not heard yet how one
+    /// ended.
+    fn at_work(&self) -> bool {
+        !(self.working.is_empty()
+            && self.attempts.is_empty()
+            && self.ended.is_empty()
+            && self.untold.is_empty()
+            && self.telling.is_empty())
+    }
+
+    /// The agent Chef should be on now when it is another one than its session's: the
+    /// router's pick on the ladder's step, once its pool is above the reserve (R7.C1b).
+    fn wanted(&mut self) -> Option<Wanted> {
+        let home = self.kitchen.agent().ok()?;
+        let to = self.desired(&home);
+        // Thinking less is not worth a new session, which reads everything anew: the next
+        // one that opens anyway does (D-149).
+        let only_effort = self.agent.as_ref() == Some(&home) && to.model == home.model;
+        if self.agent.as_ref() == Some(&to) || only_effort {
+            return None;
+        }
+        let same_pool = self.agent.as_ref().is_some_and(|a| a.pool == to.pool);
+        let (_, free) = self.kitchen.room(&to.pool);
+        if !same_pool && free <= self.settings.reserve {
+            return None;
+        }
+        let why = format!("{} has {:.0} % left", to.pool, free * 100.0);
+        Some(Wanted { home, to, why })
+    }
+
+    /// Whether Chef may leave its session for the agent wanted. With work in hand only
+    /// the user's yes allows it, because the new session reads everything again (D-155):
+    /// they are asked once, and Chef stays until the work is done or they say yes.
+    fn may_move(&mut self, w: &Wanted) -> bool {
+        if !self.at_work() {
+            return true;
+        }
+        if let Some(q) = self.question.as_ref().filter(|q| q.to == w.to) {
+            return q.now == Some(true);
+        }
+        self.question = None;
+        // Work nobody talks about has nobody to ask.
+        let (Some(conversation), Some(from)) = (self.conversation(), &self.agent) else {
+            return false;
+        };
+        let text = format!(
+            "Move Chef from {from} to {} now, with work in hand?\n{}. A new session reads the \
+             work again, which costs quota. Until you answer, Chef stays on {from}.",
+            w.to.runs(),
+            w.why,
+            from = from.runs(),
+        );
+        let cancel = CancellationToken::new();
+        let asked = self.kitchen.ask_move(conversation, text, cancel.clone());
+        let (to, me) = (w.to.clone(), self.me.clone());
+        self.question = Some(MoveQuestion {
+            to: to.clone(),
+            conversation,
+            cancel,
+            now: None,
+        });
+        drop(tokio::spawn(async move {
+            let now = asked.await;
+            if let Some(me) = me.upgrade() {
+                // A stopped actor moves nowhere.
+                let _sent = me.send(Command::MoveAnswered(to, now)).await;
+            }
+        }));
+        false
+    }
+
+    /// The user chose where Chef works: with work in hand they are asked right away, also
+    /// about a move they put off before, and not only at Chef's next turn.
+    fn chosen_anew(&mut self) {
+        if self.question.as_ref().is_some_and(|q| q.now.is_some()) {
+            self.question = None;
+        }
+        let open = self.busy || self.session.is_some();
+        let off = |a: &Agent| self.kitchen.turned_off(a);
+        if !open || !self.at_work() || self.agent.as_ref().is_some_and(off) {
+            return;
+        }
+        match self.wanted() {
+            // It opens the question; the move itself is the next turn's.
+            Some(w) => drop(self.may_move(&w)),
+            None => self.question = None,
+        }
+    }
+
+    /// The question about a move was settled; one asked before a newer one is not heard.
+    fn move_answered(&mut self, to: &Agent, now: Option<bool>) {
+        let Some(q) = self.question.as_mut().filter(|q| q.to == *to) else {
+            return;
+        };
+        q.now = Some(now == Some(true));
+        let line = match now {
+            Some(true) => format!("I move to {} with my next step.", to.runs()),
+            Some(false) => "I change my model when this work is done.".to_owned(),
+            None => return,
+        };
+        self.rechecked = None;
+        self.kitchen.announce(q.conversation, line);
+    }
+
     /// The agent Chef should move to before this turn, checked at most every
-    /// `recheck`: the router's pick for Chef now when it differs from the session's
-    /// agent and its pool is above the reserve (R7.C1b). After a quota switch this is
-    /// how Chef returns home once the home pool has reset.
+    /// `recheck`. After a quota switch this is how Chef returns home once the home pool
+    /// has reset.
     pub(super) fn move_to(&mut self) -> Option<(Agent, Opening)> {
         let now = Instant::now();
         if self
@@ -927,17 +1225,18 @@ impl Actor {
             return None;
         }
         self.rechecked = Some(now);
-        let home = self.kitchen.agent().ok()?;
-        let agent = self.desired(&home);
-        if self.agent.as_ref() == Some(&agent) {
+        let Some(wanted) = self.wanted() else {
+            self.question = None;
+            return None;
+        };
+        if !self.may_move(&wanted) {
             return None;
         }
-        let same_pool = self.agent.as_ref().is_some_and(|a| a.pool == agent.pool);
-        let (_, free) = self.kitchen.room(&agent.pool);
-        if !same_pool && free <= self.settings.reserve {
-            return None;
-        }
-        let why = format!("{} has {:.0} % left", agent.pool, free * 100.0);
+        let Wanted {
+            home,
+            to: agent,
+            why,
+        } = wanted;
         let from = self.agent.clone();
         self.heir = None;
         if agent == home {
@@ -989,15 +1288,44 @@ impl Actor {
 
     /// Chef works on `agent` from this turn on; the router keeps its pool's reserve.
     pub(super) fn switch(&mut self, agent: Agent) {
+        self.question = None;
+        // Its session opens with what the conversation has.
+        self.reopen = false;
         self.kitchen.chef_pool(Some(agent.pool.clone()));
         self.agent = Some(agent);
         self.status.agent.clone_from(&self.agent);
     }
 
     /// The future that opens a session for `agent`.
-    pub(super) fn opener(&self, agent: Agent) -> Result<(Agent, Opening), String> {
+    /// The open session for the next turn, in a new process when its settings changed.
+    fn go_on(&mut self, session: Box<dyn DynSession>) -> Session {
+        if !std::mem::take(&mut self.reopen) {
+            return Session::Open(session);
+        }
+        let parts = self.agent.clone().and_then(|agent| {
+            let runtime = self.runtimes.get(&agent.runtime).cloned()?;
+            let spec = self.session_spec(&agent).ok()?;
+            Some((runtime, spec, self.opener(agent).ok()?.1))
+        });
+        // Without them the talk goes on as it was.
+        let Some((runtime, spec, open)) = parts else {
+            return Session::Open(session);
+        };
+        let id = session.session_ref().clone();
+        let resume: Opening =
+            Box::pin(async move { runtime.resume(id, spec).await.map_err(|e| e.to_string()) });
+        Session::Again(session, resume, open)
+    }
+
+    fn session_spec(&self, agent: &Agent) -> Result<SessionSpec, String> {
         let dir = self.acting.as_ref().map(|a| a.folder.as_path());
-        let spec = self.kitchen.spec(&agent, dir)?;
+        let here = self.conversation();
+        let connectors = here.is_some_and(|c| self.connected.contains(&c));
+        self.kitchen.spec(agent, dir, connectors)
+    }
+
+    pub(super) fn opener(&self, agent: Agent) -> Result<(Agent, Opening), String> {
+        let spec = self.session_spec(&agent)?;
         let runtime = self
             .runtimes
             .get(&agent.runtime)
@@ -1170,7 +1498,9 @@ impl Actor {
                 } else {
                     self.tell_answer(&delivered, &note);
                     self.tell_outcome(telling, &done.homes);
-                    self.status.note = Some(note);
+                    // A turn that ended with a message has no text of its own.
+                    let said = self.words.said.take().filter(|_| note.is_empty());
+                    self.status.note = Some(said.unwrap_or(note));
                 }
                 self.wait_until = None;
                 self.told_waiting = false;
@@ -1202,6 +1532,10 @@ impl Actor {
             self.summary = Some(s);
         }
         self.status.state = idle();
+        if !self.at_work() {
+            // It moves by itself now, before its next turn.
+            self.question = None;
+        }
     }
 }
 

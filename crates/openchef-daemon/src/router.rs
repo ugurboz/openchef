@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use openchef_config::{Billing, Config, Phase, Strategy};
 use openchef_core::memory::classify_work;
-use openchef_core::{Importance, Step, Task, TaskId};
+use openchef_core::{Importance, Mode, Step, Task, TaskId};
 use openchef_engine::{Agent, Avoid, NoAgent, Router};
 use openchef_quota::{Admission, Health, admit, headroom};
 use openchef_router::{Candidate, Counters, EffortInput, Request, choose, resolve_effort};
@@ -863,7 +863,43 @@ fn no_agent(reason: String, refused: &[Refusal], quota: bool) -> NoAgent {
     }
 }
 
+/// `task` without the agent and the model Chef chose for it.
+fn unpicked(task: &Task) -> Task {
+    Task {
+        agent_pin: None,
+        model_pin: None,
+        ..task.clone()
+    }
+}
+
 impl QuotaRouter {
+    /// `task` as `step` sees it: the CLI the plan names for the step stands in the place
+    /// of Chef's pick (D-153). The user's own pin wins over it, and a name nobody here
+    /// has changes nothing.
+    fn for_step<'t>(&self, task: &'t Task, step: &Step) -> std::borrow::Cow<'t, Task> {
+        let users = !task.chef_pick && (task.agent_pin.is_some() || task.model_pin.is_some());
+        let named = step.cli.as_deref().map(str::trim).filter(|_| !users);
+        let runtime = named.and_then(|n| {
+            let is = |s: &str| s.eq_ignore_ascii_case(n);
+            let a = self.agents.iter();
+            a.clone()
+                .find(|a| is(&a.runtime))
+                .or_else(|| a.clone().find(|a| is(&a.name)))
+                .map(|a| a.runtime.as_str())
+        });
+        let Some(runtime) = runtime else {
+            return std::borrow::Cow::Borrowed(task);
+        };
+        let picked = task.model_pin.as_deref().and_then(|p| p.split_once(':'));
+        let model = picked.filter(|(r, _)| *r == runtime).map_or("", |(_, m)| m);
+        std::borrow::Cow::Owned(Task {
+            agent_pin: None,
+            model_pin: Some(format!("{runtime}:{model}")),
+            chef_pick: true,
+            ..task.clone()
+        })
+    }
+
     /// Why the agent `name` cannot take `task`'s work: what the task needs that the
     /// agent does not take in (D-096); `None` when it takes all of it.
     fn lacks(&self, task: &Task, name: &str) -> Option<String> {
@@ -896,6 +932,7 @@ impl QuotaRouter {
         step: &Step,
         exclude: &[String],
         runtime: Option<&str>,
+        counters: &Mutex<Counters>,
     ) -> Result<Agent, NoAgent> {
         let importance = step.importance.at_least(task.importance);
         let now = self.quota.now();
@@ -946,10 +983,12 @@ impl QuotaRouter {
             }
             refused.extend(r);
             if !c.excluded
-                && let Some(home) = self.kept_home(task, a)
+                && let Some(why) = self
+                    .kept_home(task, a)
+                    .or_else(|| self.refused_pick(task, a, now))
             {
                 c.excluded = true;
-                refused.push(home);
+                refused.push(why);
             }
             cands.push(c);
         }
@@ -985,10 +1024,10 @@ impl QuotaRouter {
                 // D-097: a CLI Chef or the user chose takes any of its agents' tiers.
                 any_tier: runtime.is_some(),
             };
-            self.choose(req, &cands, &self.counters, |a| {
+            self.choose(req, &cands, counters, |a| {
                 self.with_task_model(task, a.clone()).model
             })
-            .map_err(|e| no_agent(e.to_string(), &refused, quota_bound(&cands)))?
+            .map_err(|(e, waits)| no_agent(e.to_string(), &refused, waits))?
             .agent
         };
         let Some(a) = self.agents.iter().find(|a| a.name == pick) else {
@@ -1003,25 +1042,75 @@ impl QuotaRouter {
 
     /// [`choose`], first among the agents whose account did not just refuse a turn of the
     /// model they would run: it would refuse the next one too, and a review lost its
-    /// turn to each. When nobody else can work they are tried again.
+    /// turn to each. When another only has to finish what it does, it is waited for; when
+    /// nobody else can work they are tried again. With the error: whether waiting helps.
     fn choose(
         &self,
         req: Request,
         cands: &[Candidate],
         counters: &Mutex<Counters>,
         model: impl Fn(&Agent) -> Option<String>,
-    ) -> Result<openchef_router::Decision, openchef_router::NoCandidate> {
+    ) -> Result<openchef_router::Decision, (openchef_router::NoCandidate, bool)> {
         let now = self.quota.now();
         let refused = |c: &Candidate| {
             let agent = self.agents.iter().find(|a| a.name == c.agent);
-            let cli = self.cli_of.get(&c.agent);
-            agent
-                .zip(cli)
-                .is_some_and(|(a, cli)| self.failures.refuses(cli, model(a).as_deref(), now))
+            agent.is_some_and(|a| self.account_refuses(&a.name, model(a).as_deref(), now))
         };
         let working: Vec<Candidate> = cands.iter().filter(|c| !refused(c)).cloned().collect();
         let mut counters = counters.lock().unwrap_or_else(PoisonError::into_inner);
-        choose(req, &working, &mut counters).or_else(|_| choose(req, cands, &mut counters))
+        let no = match choose(req, &working, &mut counters) {
+            Ok(done) => return Ok(done),
+            Err(no) => no,
+        };
+        // As if they were done; no round robin moves for the question.
+        let soon: Vec<Candidate> = working
+            .into_iter()
+            .filter(|c| self.only_busy(c))
+            .map(|c| Candidate {
+                excluded: false,
+                ..c
+            })
+            .collect();
+        if choose(req, &soon, &mut Counters::default()).is_ok() {
+            return Err((no, true));
+        }
+        choose(req, cands, &mut counters).map_err(|no| (no, quota_bound(cands)))
+    }
+
+    /// Why `a`, Chef's pick for `task`, is passed over: its account just refused the model.
+    /// The work goes on elsewhere (D-108); the user's own pick is tried again.
+    fn refused_pick(&self, task: &Task, a: &Agent, now: OffsetDateTime) -> Option<Refusal> {
+        let picked = task.chef_pick && (task.agent_pin.is_some() || task.model_pin.is_some());
+        let model = self.with_task_model(task, a.clone()).model;
+        (picked && self.account_refuses(&a.name, model.as_deref(), now)).then(|| Refusal {
+            reason: format!("the account of {} just refused its model", a.name),
+            reset: None,
+        })
+    }
+
+    /// Whether the account of `agent`'s CLI refused a turn of `model` shortly before `now`.
+    fn account_refuses(&self, agent: &str, model: Option<&str>, now: OffsetDateTime) -> bool {
+        let cli = self.cli_of.get(agent);
+        cli.is_some_and(|cli| self.failures.refuses(cli, model, now))
+    }
+
+    /// Whether `c` cannot work now because its sessions are all taken, which ends soon.
+    fn only_busy(&self, c: &Candidate) -> bool {
+        let off = self
+            .agent_named(&c.agent)
+            .is_none_or(|a| self.turned_off(&a.runtime));
+        !off && c.health != Health::Exhausted && self.busy(&c.pool) >= self.capacity(&c.pool)
+    }
+
+    /// D-108: whether Chef's pick for `task`, refused with `no`, is spent or cannot run.
+    /// The step goes on elsewhere then, as an unpinned one does, instead of waiting for
+    /// the reset; so does a step of a `team` task whose pick is busy, as waiting there
+    /// would run its steps one after another (D-150).
+    /// A CLI the plan `named` for the step (D-153) is waited for in both modes.
+    fn lets_go(&self, task: &Task, named: bool, no: &NoAgent, exclude: &[String]) -> bool {
+        let holds = named || task.mode == Mode::Isolated;
+        let waits = holds && self.pick_is_busy(task, exclude);
+        task.chef_pick && no.quota && !waits
     }
 
     /// Whether Chef's pick for `task` only waits for a free session, which comes soon
@@ -1071,22 +1160,40 @@ impl QuotaRouter {
 
 impl Router for QuotaRouter {
     fn route(&self, task: &Task, step: &Step, exclude: &[String]) -> Result<Agent, NoAgent> {
-        let no = match self.route_among(task, step, exclude, None) {
-            Err(no) if task.chef_pick && no.quota && !self.pick_is_busy(task, exclude) => no,
+        let task = self.for_step(task, step);
+        let named = matches!(task, std::borrow::Cow::Owned(_));
+        let no = match self.route_among(&task, step, exclude, None, &self.counters) {
+            Err(no) if self.lets_go(&task, named, &no, exclude) => no,
             done => return done,
         };
-        // D-108: Chef's pick is spent or cannot run. The step goes on elsewhere, as an
-        // unpinned one does, instead of waiting for the reset.
-        let free = Task {
-            agent_pin: None,
-            model_pin: None,
-            ..task.clone()
-        };
-        self.route_among(&free, step, exclude, None)
+        self.route_among(&unpicked(&task), step, exclude, None, &self.counters)
             .map_err(|other| NoAgent {
                 resume_at: [no.resume_at, other.resume_at].into_iter().flatten().min(),
                 ..other
             })
+    }
+
+    fn clis(&self) -> Vec<String> {
+        let mut clis = std::collections::BTreeMap::<&str, Vec<&str>>::new();
+        for a in &self.agents {
+            clis.entry(&a.runtime).or_default().push(&a.name);
+        }
+        clis.iter()
+            .map(|(cli, agents)| format!("`{cli}` ({})", agents.join(", ")))
+            .collect()
+    }
+
+    fn stands_in(&self, task: &Task, step: &Step) -> Option<(Agent, String)> {
+        let task = &self.for_step(task, step);
+        let named = matches!(task, std::borrow::Cow::Owned(_));
+        // Only a question: it takes no turn of a round robin.
+        let counters = Mutex::new(Counters::default());
+        let no = self
+            .route_among(task, step, &[], None, &counters)
+            .err()
+            .filter(|no| self.lets_go(task, named, no, &[]))?;
+        let agent = self.route_among(&unpicked(task), step, &[], None, &counters);
+        Some((agent.ok()?, no.reason))
     }
 
     fn route_runtime(&self, task: &Task, step: &Step, runtime: &str) -> Result<Agent, NoAgent> {
@@ -1111,7 +1218,7 @@ impl Router for QuotaRouter {
             agent_pin: task.user_pin().map(str::to_owned),
             ..task.clone()
         };
-        self.route_among(&unpinned, step, &[], Some(runtime))
+        self.route_among(&unpinned, step, &[], Some(runtime), &self.counters)
             .map_err(|e| NoAgent {
                 reason: format!("no {runtime} agent: {}", e.reason),
                 ..e
@@ -1183,12 +1290,8 @@ impl Router for QuotaRouter {
         let model = |a: &Agent| self.user_model(a).or_else(|| a.model.clone());
         let pick = self
             .choose(req, &cands, &self.review_counters, model)
-            .map_err(|e| {
-                no_agent(
-                    format!("no agent outside {avoid}: {e}"),
-                    &refused,
-                    quota_bound(&cands),
-                )
+            .map_err(|(e, waits)| {
+                no_agent(format!("no agent outside {avoid}: {e}"), &refused, waits)
             })?
             .agent;
         let Some(a) = self.agents.iter().find(|a| a.name == pick) else {
@@ -1369,6 +1472,8 @@ mod tests {
             title: "s".into(),
             prompt: "p".into(),
             files: Vec::new(),
+            builds_on: Vec::new(),
+            cli: None,
             verify: None,
             importance: imp,
             status: StepStatus::Pending,
@@ -1595,12 +1700,87 @@ mod tests {
         }
         let (mut task, step) = work(Importance::Normal, Some("opus"));
         task.chef_pick = true;
+        assert!(r.stands_in(&task, &step).is_none(), "the pick holds");
         q.set("claude-max", 1.0, H4);
         assert_eq!(
             r.route(&task, &step, &[]).unwrap().name,
             "gpt",
             "spent before the step started"
         );
+        // Chef and the user hear it: Chef told them who does the work.
+        let (agent, why) = r.stands_in(&task, &step).unwrap();
+        assert!(
+            agent.name == "gpt" && why.contains("opus: exhausted"),
+            "{why}"
+        );
+        task.chef_pick = false;
+        assert!(r.stands_in(&task, &step).is_none(), "the user's waits");
+    }
+
+    /// D-150: Chef picks one model for a pipeline. When its CLI is full, a step of a team
+    /// task goes to another CLI; one of an isolated task waits for the pick.
+    #[test]
+    fn a_team_step_does_not_wait_for_chefs_busy_pick() {
+        let mut cfg = config(Strategy::Ordered);
+        for p in cfg.pools.values_mut() {
+            p.max_concurrent = 1;
+        }
+        let q = Arc::new(FakeQuota::default());
+        q.set("claude-max", 0.1, H4);
+        q.set("chatgpt", 0.1, H4);
+        let r = QuotaRouter::new(&cfg, Arc::clone(&q) as Arc<dyn QuotaSource>);
+        let (mut task, step) = work(Importance::Normal, Some("opus"));
+        task.chef_pick = true;
+        r.attempt_started(&task.id, 1, "opus");
+        assert!(r.route(&task, &step, &[]).is_err(), "it comes free soon");
+        task.mode = openchef_core::Mode::Team;
+        assert_eq!(r.route(&task, &step, &[]).unwrap().name, "gpt");
+        task.chef_pick = false;
+        assert!(r.route(&task, &step, &[]).is_err(), "the user's pin holds");
+    }
+
+    /// D-153: the CLI the plan names for a step takes it, in place of Chef's pick for the
+    /// task. A busy one is waited for, a spent one is replaced, and the user's pin wins.
+    #[test]
+    fn a_step_goes_to_the_cli_its_plan_names() {
+        let mut cfg = config(Strategy::Ordered);
+        for p in cfg.pools.values_mut() {
+            p.max_concurrent = 1;
+        }
+        let q = Arc::new(FakeQuota::default());
+        q.set("claude-max", 0.1, H4);
+        q.set("chatgpt", 0.1, H4);
+        let r = QuotaRouter::new(&cfg, Arc::clone(&q) as Arc<dyn QuotaSource>);
+        assert!(
+            r.clis().contains(&"`codex` (gpt)".to_owned()),
+            "{:?}",
+            r.clis()
+        );
+        let (mut task, mut step) = work(Importance::Normal, None);
+        task.mode = openchef_core::Mode::Team;
+        task.model_pin = Some("claude:opus".into());
+        task.chef_pick = true;
+        for (named, takes) in [
+            (Some("codex"), "gpt"),
+            (Some("GPT"), "gpt"),
+            (Some("nobody"), "opus"),
+            (None, "opus"),
+        ] {
+            step.cli = named.map(str::to_owned);
+            assert_eq!(r.route(&task, &step, &[]).unwrap().name, takes, "{named:?}");
+        }
+        step.cli = Some("codex".into());
+        assert_eq!(
+            r.route(&task, &step, &["chatgpt".into()]).unwrap().name,
+            "opus"
+        );
+        r.attempt_started(&task.id, 1, "gpt");
+        assert!(r.route(&task, &step, &[]).is_err(), "it comes free soon");
+        q.set("chatgpt", 1.0, H4);
+        assert_eq!(r.route(&task, &step, &[]).unwrap().name, "opus", "spent");
+        assert!(r.stands_in(&task, &step).is_some(), "and that is said");
+        task.chef_pick = false;
+        assert_eq!(r.route(&task, &step, &[]).unwrap().name, "opus");
     }
 
     /// D-097: the user's `/model` pin to a fast model runs normal work on that CLI
@@ -1908,6 +2088,8 @@ mod tests {
             title: "s".into(),
             prompt: "p".into(),
             files: Vec::new(),
+            builds_on: Vec::new(),
+            cli: None,
             verify: None,
             importance: Importance::Normal,
             status: StepStatus::Running,
@@ -1965,6 +2147,72 @@ mod tests {
         failures.worked("codex", None);
         failures.failed("claude", None, NotInPlan, "no", NOW - time::Duration::HOUR);
         assert_eq!(names(), ["opus", "opus"], "the plan may be another one now");
+    }
+
+    /// Seen live: with the only working agent busy on another step, a team's step went to
+    /// the agent whose account had just refused its model, and stopped the task there.
+    #[test]
+    fn a_refused_agent_is_no_way_around_a_busy_one() {
+        use openchef_runtime::FailureKind::NotInPlan;
+        let mut cfg = config(Strategy::Auto);
+        for p in cfg.pools.values_mut() {
+            p.max_concurrent = 1;
+        }
+        let q = Arc::new(FakeQuota::default());
+        q.set("claude-max", 0.1, H4);
+        q.set("chatgpt", 0.1, H4);
+        let failures = crate::clis::Failures::default();
+        let r = QuotaRouter::new(&cfg, Arc::clone(&q) as Arc<dyn QuotaSource>)
+            .with_failures(failures.clone());
+        let (task, step) = work(Importance::High, None);
+        failures.failed("codex", None, NotInPlan, "no", NOW);
+        r.attempt_started(&task.id, 1, "opus");
+        let no = r.route(&task, &step, &[]).unwrap_err();
+        assert!(no.quota, "it waits for opus: {no:?}");
+        let team = openchef_core::Task {
+            agent_pin: Some("opus".into()),
+            chef_pick: true,
+            mode: openchef_core::Mode::Team,
+            ..task.clone()
+        };
+        assert!(r.route(&team, &step, &[]).is_err(), "nor for Chef's pick");
+        q.set("claude-max", 1.0, H4);
+        let name = r.route(&task, &step, &[]).unwrap().name;
+        assert_eq!(name, "gpt", "opus is spent: the account may have changed");
+    }
+
+    /// Seen live: Chef's model was refused while planning, and two steps went to it again.
+    #[test]
+    fn chefs_pick_goes_elsewhere_when_its_account_refuses_it() {
+        use openchef_runtime::FailureKind::NotInPlan;
+        let q = Arc::new(FakeQuota::default());
+        q.set("claude-max", 0.1, H4);
+        q.set("chatgpt", 0.1, H4);
+        let failures = crate::clis::Failures::default();
+        let r = QuotaRouter::new(
+            &config(Strategy::Auto),
+            Arc::clone(&q) as Arc<dyn QuotaSource>,
+        )
+        .with_failures(failures.clone());
+        let (mut task, step) = work(Importance::High, None);
+        task.model_pin = Some("codex:mini".into());
+        task.chef_pick = true;
+        let name = |task: &openchef_core::Task| r.route(task, &step, &[]).unwrap().name;
+        assert_eq!(name(&task), "gpt");
+        failures.failed("codex", Some("mini"), NotInPlan, "no", NOW);
+        assert_eq!(name(&task), "opus");
+        let (_, why) = r.stands_in(&task, &step).unwrap();
+        assert!(why.contains("the account of gpt"), "Chef is told: {why}");
+        let users = openchef_core::Task {
+            chef_pick: false,
+            ..task.clone()
+        };
+        assert_eq!(name(&users), "gpt", "the user's own pick is tried again");
+        // The same for a pinned agent.
+        failures.failed("codex", None, NotInPlan, "no", NOW);
+        task.agent_pin = Some("gpt".into());
+        task.model_pin = None;
+        assert_eq!(name(&task), "opus");
     }
 
     /// An `auto` pool in yellow or red lowers the debate it pays for (§7.5, D-040).

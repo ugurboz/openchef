@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use openchef_core::{Mode, TaskId, Workspace};
+use openchef_core::{Mode, Task, TaskId, Workspace};
 use openchef_gitws::FileChange;
 use openchef_gitws::Repo;
 use openchef_store::{ConversationRow, MessageRow, Role};
@@ -312,6 +312,16 @@ impl Service {
         since: time::OffsetDateTime,
     ) -> Result<Vec<(ConversationRow, MessageRow)>, Error> {
         Ok(self.inner.store.unanswered(since).await?)
+    }
+
+    /// The tasks of a conversation that changed their status since `since`, with nothing
+    /// of Chef's after it there, oldest first.
+    ///
+    /// # Errors
+    ///
+    /// Store failures.
+    pub async fn untold(&self, since: time::OffsetDateTime) -> Result<Vec<Task>, Error> {
+        Ok(self.inner.store.untold(since).await?)
     }
 
     /// Chef's latest question about `task` that the user has not answered (#629).

@@ -1,4 +1,4 @@
-//! `team` mode (§8.1, D-041): independent steps run side by side, each in its own worker
+//! `team` mode (§8.1, D-041, D-150): independent steps run side by side, each in its own worker
 //! worktree, and a merge queue integrates finished steps into the task's integration
 //! branch one at a time (rebase → verify → fast-forward).
 //!
@@ -45,12 +45,16 @@ fn overlaps(a: &[String], b: &[String]) -> bool {
     })
 }
 
-/// For every step, the earlier steps it waits for: those whose scopes overlap its own.
+/// For every step, the earlier steps it waits for: those it builds on, and those whose
+/// scopes overlap its own.
 pub(crate) fn dependencies(steps: &[Step]) -> Vec<Vec<usize>> {
     (0..steps.len())
         .map(|j| {
             (0..j)
-                .filter(|&i| overlaps(&steps[i].files, &steps[j].files))
+                .filter(|&i| {
+                    steps[j].builds_on.contains(&steps[i].index)
+                        || overlaps(&steps[i].files, &steps[j].files)
+                })
                 .collect()
         })
         .collect()

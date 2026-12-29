@@ -115,6 +115,9 @@ fn dedupe<'a>(items: impl IntoIterator<Item = &'a str>) -> Vec<&'a str> {
     out
 }
 
+/// How long the CLI waits for the hook, which only reads its input.
+const HOOK_SECONDS: u32 = 10;
+
 /// The `--settings` payload: native deny rules (spec + invariants), native ask rules,
 /// and an allow rule for OpenChef's own `ask_user` so it works even in `dontAsk` (D-007).
 ///
@@ -129,7 +132,7 @@ pub(crate) fn settings_json(spec: &SessionSpec, powershell: bool) -> String {
             .copied()
             .chain(spec.deny_rules.iter().map(String::as_str)),
     );
-    let gated = if spec.own_setup { GATED } else { &[] };
+    let gated = if spec.own_setup.is_some() { GATED } else { &[] };
     let mut ask = dedupe(
         spec.ask_rules
             .iter()
@@ -153,7 +156,19 @@ pub(crate) fn settings_json(spec: &SessionSpec, powershell: bool) -> String {
     if let Some(m) = &spec.ask_user {
         perms["allow"] = json!([ask_user_tool(m)]);
     }
-    json!({ "permissions": perms }).to_string()
+    let mut settings = json!({ "permissions": perms });
+    if let Some(hook) = spec.own_setup.as_ref().and_then(|o| o.after.as_ref()) {
+        settings["hooks"] = json!({ "PostToolUse": [{
+            "matcher": hook.tools.join("|"),
+            "hooks": [{
+                "type": "command",
+                "command": hook.command.to_string_lossy(),
+                "args": hook.args,
+                "timeout": HOOK_SECONDS,
+            }],
+        }] });
+    }
+    settings.to_string()
 }
 
 /// The `--mcp-config` file content for OpenChef's `ask_user` server.
@@ -195,7 +210,7 @@ pub(crate) fn build_args(spec: &SessionSpec, launch: &Launch<'_>) -> Vec<String>
     .map(|s| (*s).to_owned())
     .collect();
     let tools = tools.join(",");
-    let setup: &[&str] = if spec.own_setup {
+    let setup: &[&str] = if spec.own_setup.is_some() {
         &[
             "--setting-sources",
             "user",
@@ -215,6 +230,9 @@ pub(crate) fn build_args(spec: &SessionSpec, launch: &Launch<'_>) -> Vec<String>
         ]
     };
     args.extend(setup.iter().map(|s| (*s).to_owned()));
+    if spec.own_setup.as_ref().is_some_and(|o| !o.connectors) {
+        args.push("--strict-mcp-config".to_owned());
+    }
     let rules = launch.rules.map(|file| {
         format!(
             "This project keeps its rules for agents in {file}. Read it, and the files \
@@ -306,7 +324,7 @@ pub(crate) mod tests {
             deny_rules: Vec::new(),
             ask_rules: Vec::new(),
             web_access: false,
-            own_setup: false,
+            own_setup: None,
             env: Vec::new(),
             approver: Arc::new(Never),
             ask_user: None,
@@ -341,7 +359,7 @@ pub(crate) mod tests {
         }
         let web = SessionSpec {
             web_access: true,
-            own_setup: false,
+            own_setup: None,
             ..spec()
         };
         assert!(mode_and_tools(&web).1.contains(&"WebFetch"));
@@ -424,7 +442,10 @@ pub(crate) mod tests {
     #[test]
     fn the_users_own_setup_keeps_the_gate() {
         let s = SessionSpec {
-            own_setup: true,
+            own_setup: Some(crate::OwnSetup {
+                connectors: true,
+                after: None,
+            }),
             ask_rules: vec!["Bash".into()],
             ..spec()
         };
@@ -454,6 +475,41 @@ pub(crate) mod tests {
                 "mcp__*"
             ])
         );
+    }
+
+    /// D-156: the hook that may end Chef's turn runs after the tools named, and only there.
+    #[test]
+    fn the_users_own_setup_gets_its_hook() {
+        let mut s = SessionSpec {
+            own_setup: Some(crate::OwnSetup::default()),
+            ..spec()
+        };
+        let read =
+            |s: &SessionSpec| -> Value { serde_json::from_str(&settings_json(s, false)).unwrap() };
+        assert_eq!(read(&s).get("hooks"), None);
+        // D-160: without the connectors only OpenChef's server is there.
+        let strict = |s: &SessionSpec| {
+            build_args(s, &Launch::default())
+                .iter()
+                .any(|a| a == "--strict-mcp-config")
+        };
+        assert!(strict(&s));
+        s.own_setup = Some(crate::OwnSetup {
+            connectors: true,
+            after: Some(crate::ToolHook {
+                tools: vec!["mcp__a__say".into(), "mcp__a__deny".into()],
+                command: "/bin/open chef".into(),
+                args: vec!["mcp".into(), "turn-ends".into()],
+            }),
+        });
+        assert_eq!(
+            read(&s)["hooks"]["PostToolUse"],
+            json!([{ "matcher": "mcp__a__say|mcp__a__deny", "hooks": [{
+                "type": "command", "command": "/bin/open chef",
+                "args": ["mcp", "turn-ends"], "timeout": 10
+            }] }])
+        );
+        assert!(!strict(&s));
     }
 
     /// A project's rules for agents reach every session: `CLAUDE.md` first, as Claude

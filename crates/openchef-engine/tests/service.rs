@@ -177,7 +177,7 @@ impl Env {
                     deny_rules: Vec::new(),
                     ask_rules: Vec::new(),
                     web_access: false,
-                    own_setup: false,
+                    own_setup: None,
                     env: Vec::new(),
                     approver: Arc::new(AllowAll),
                     ask_user: None,
@@ -2281,17 +2281,19 @@ async fn a_silent_planner_is_replaced() {
     }
 }
 
-/// A planner that crashes is replaced too; with nobody left the task says why.
+/// A planner that crashes, or whose account lacks the model, is replaced too; with nobody
+/// left the task says why.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_crashed_planner_is_replaced() {
     let e = env().await;
     let s = e.service();
-    e.claude
-        .push([Turn::failing(FailureKind::Crashed, "it broke")]);
-    e.codex
-        .push([Turn::completed(plan_answer(&[("only", "true")]))]);
-    let t = s.pipeline(e.run("plan it"), false).await.unwrap();
-    e.wait_status(&t.id, TaskStatus::AwaitingApproval).await;
+    for kind in [FailureKind::Crashed, FailureKind::NotInPlan] {
+        e.claude.push([Turn::failing(kind, "it broke")]);
+        e.codex
+            .push([Turn::completed(plan_answer(&[("only", "true")]))]);
+        let t = s.pipeline(e.run("plan it"), false).await.unwrap();
+        e.wait_status(&t.id, TaskStatus::AwaitingApproval).await;
+    }
 
     for cli in [&e.claude, &e.codex] {
         cli.push([Turn::failing(FailureKind::Crashed, "it broke")]);
@@ -2886,7 +2888,7 @@ async fn a_stuck_fix_turn_ends_before_the_work_is_judged() {
 }
 
 /// With no agent of another provider the review is skipped, said so, and the step is
-/// committed: the implementer's provider never reviews its own work.
+/// committed: the implementer's provider never reviews its own step (the audit: D-151).
 #[tokio::test(flavor = "multi_thread")]
 async fn review_needs_another_provider() {
     let e = env().await;
@@ -2902,7 +2904,7 @@ async fn review_needs_another_provider() {
             cooldown: None,
         });
     });
-    let id = approved_pipeline(&e, &s, "high").await;
+    let id = approved_pipeline(&e, &s, "normal").await;
     e.claude.push([Turn::editing("done", write_file)]);
     let _a = s.approve(&id).await.unwrap();
     e.wait_status(&id, TaskStatus::Done).await;
@@ -2924,12 +2926,8 @@ async fn review_needs_another_provider() {
     );
     // The user is told: a done task nobody reviewed must not look reviewed.
     let r = s.report(&id).await.unwrap();
-    assert_eq!(
-        r.skipped_reviews.first().map(|r| r.step),
-        Some(0),
-        "the audit: {r:?}"
-    );
-    assert!(r.skipped_reviews.iter().any(|r| r.step == 1), "{r:?}");
+    let steps: Vec<u32> = r.skipped_reviews.iter().map(|r| r.step).collect();
+    assert_eq!(steps, [1], "{r:?}");
     assert!(r.lines().iter().any(|l| l == "Not reviewed"), "{r:?}");
     stop(&s).await;
 }
@@ -4065,6 +4063,45 @@ async fn team_runs_overlapping_steps_in_order() {
     stop(&s).await;
 }
 
+/// D-150: a step that needs an earlier one's result waits for it, although they share no
+/// file: seen in plans, a server names its own file and calls the core of another step.
+#[tokio::test(flavor = "multi_thread")]
+async fn team_step_waits_for_what_it_builds_on() {
+    let e = env().await;
+    let s = e.service();
+    let step = |title: &str, builds_on: &[u32]| {
+        serde_json::json!({"title": title, "prompt": format!("Do: {title}"),
+            "files": [format!("{title}.txt")], "builds_on": builds_on,
+            "size": "small", "importance": "low", "reason": "r"})
+    };
+    let plan =
+        serde_json::json!({"title": "Team", "steps": [step("core", &[]), step("server", &[1])]});
+    e.claude.push([Turn::completed(plan.to_string())]);
+    let mut req = e.run("team work");
+    req.mode = Some(openchef_core::Mode::Team);
+    req.importance = Some(openchef_core::Importance::Low);
+    let id = s.pipeline(req, false).await.unwrap().id;
+    e.wait_status(&id, TaskStatus::AwaitingApproval).await;
+    let steps = s.get(&id).await.unwrap().steps;
+    assert_eq!(steps[1].builds_on, [1], "kept with the plan");
+    let saw_core = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let seen = Arc::clone(&saw_core);
+    e.claude.push([
+        Turn::editing("one", |dir: &Path| {
+            std::fs::write(dir.join("core.txt"), "a\n").map_err(|e| e.to_string())
+        }),
+        Turn::editing("two", move |dir: &Path| {
+            let there = worker_step(dir) == 2 && dir.join("core.txt").exists();
+            seen.store(there, std::sync::atomic::Ordering::SeqCst);
+            std::fs::write(dir.join("server.txt"), "b\n").map_err(|e| e.to_string())
+        }),
+    ]);
+    let _approved = s.approve(&id).await.unwrap();
+    e.wait_status(&id, TaskStatus::Done).await;
+    assert!(saw_core.load(std::sync::atomic::Ordering::SeqCst));
+    stop(&s).await;
+}
+
 /// Two steps whose scopes claim to be disjoint edit the same file: the second to
 /// finish conflicts, goes back to its agent with the conflict, and the retry lands.
 #[tokio::test(flavor = "multi_thread")]
@@ -4313,6 +4350,45 @@ async fn the_steps_leave_a_debate_turn_for_the_audit() {
     stop(&s).await;
 }
 
+/// D-161: a plain step of audited work gets no review of its own; the audit reads it, and
+/// hears that not every step was reviewed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plain_step_of_audited_work_is_left_to_the_audit() {
+    use openchef_core::AttemptRole::{Audit, Review};
+    let e = env().await;
+    let s = e.service();
+    let step = |title: &str, importance: &str| {
+        serde_json::json!({"title": title, "prompt": format!("write {title}.txt"),
+            "files": [format!("{title}.txt")], "size": "small",
+            "importance": importance, "reason": "r"})
+    };
+    let steps = [step("a", "high"), step("b", "normal")];
+    e.claude.push([
+        Turn::completed(serde_json::json!({"title": "T", "steps": steps}).to_string()),
+        writes("a"),
+        writes("b"),
+    ]);
+    e.codex.push([
+        Turn::completed(council_answer(&[])),
+        Turn::completed(review_answer(&[])),
+        Turn::completed(review_answer(&[])),
+    ]);
+    let t = s.pipeline(e.run("audited work"), false).await.unwrap();
+    e.wait_status(&t.id, TaskStatus::AwaitingApproval).await;
+    let _approved = s.approve(&t.id).await.unwrap();
+    e.wait_status(&t.id, TaskStatus::Done).await;
+    let attempts = e.store.attempts(&t.id).await.unwrap();
+    let judged: Vec<_> = attempts
+        .iter()
+        .filter(|a| matches!(a.role, Review | Audit))
+        .map(|a| (a.role, a.step_index))
+        .collect();
+    assert_eq!(judged, [(Review, 1), (Audit, 0)]);
+    let audit = e.codex.turns().pop().unwrap();
+    assert!(audit.contains("not every step was reviewed"), "{audit}");
+    stop(&s).await;
+}
+
 /// An auditor without a valid answer leaves its place to the next provider.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_next_provider_audits_when_one_gives_no_answer() {
@@ -4523,34 +4599,41 @@ async fn failing_integrated_verification_is_a_blocker() {
     stop(&s).await;
 }
 
-/// Without a provider that implemented no step, the audit's review is skipped and
-/// recorded; the verification still counts and the task is done.
+/// D-151: with one provider, a new session of it audits the work, told that nobody
+/// reviewed the step. When that fails too, the audit is skipped and says so.
 #[tokio::test(flavor = "multi_thread")]
-async fn audit_without_an_uninvolved_provider_is_skipped() {
+async fn a_lone_provider_audits_its_work_in_a_new_session() {
     let e = env().await;
     let s = e.service_deps(|d| d.engine.router = opus_only());
     let plan = plan_doc("high", "only");
-    e.claude.push([Turn::completed(plan)]);
-    let mut req = e.run("alone");
-    req.importance = Some(openchef_core::Importance::High);
-    let t = s.pipeline(req, false).await.unwrap();
-    e.wait_status(&t.id, TaskStatus::AwaitingApproval).await;
-    e.claude.push([Turn::editing("done", write_file)]);
-    let _approved = s.approve(&t.id).await.unwrap();
-    e.wait_status(&t.id, TaskStatus::Done).await;
-    let events = audit_events(&s, &t.id).await;
-    assert!(
-        events.len() == 1
-            && events[0].0 == "skipped"
-            && events[0]
-                .1
-                .contains("no provider that implemented none of the steps"),
-        "{events:?}"
-    );
-    assert_eq!(
-        e.store.audit(&t.id).await.unwrap(),
-        Some(openchef_core::Audit::Clean)
-    );
+    let answers = [
+        ("clean", Turn::completed(review_answer(&[]))),
+        ("skipped", Turn::failing(FailureKind::Crashed, "it broke")),
+    ];
+    for (outcome, audit) in answers {
+        e.claude.push([Turn::completed(plan.clone())]);
+        let mut req = e.run("alone");
+        req.importance = Some(openchef_core::Importance::High);
+        let t = s.pipeline(req, false).await.unwrap();
+        e.wait_status(&t.id, TaskStatus::AwaitingApproval).await;
+        e.claude.push([Turn::editing("done", write_file), audit]);
+        let _approved = s.approve(&t.id).await.unwrap();
+        e.wait_status(&t.id, TaskStatus::Done).await;
+        let events = audit_events(&s, &t.id).await;
+        assert!(events.len() == 1 && events[0].0 == outcome, "{events:?}");
+        let asked = e.claude.turns().pop().unwrap();
+        assert!(asked.contains("not every step was reviewed"), "{asked}");
+        let skipped = s.report(&t.id).await.unwrap().skipped_reviews;
+        assert_eq!(
+            skipped.iter().any(|r| r.step == 0),
+            outcome == "skipped",
+            "{skipped:?}"
+        );
+        assert_eq!(
+            e.store.audit(&t.id).await.unwrap(),
+            Some(openchef_core::Audit::Clean)
+        );
+    }
     stop(&s).await;
 }
 
@@ -4718,6 +4801,8 @@ async fn audit_fix_step_resumes_after_restart() {
         title: openchef_engine::audit::FIX_TITLE.to_owned(),
         prompt: "Fix F1.".to_owned(),
         files: vec!["a.txt".to_owned()],
+        builds_on: Vec::new(),
+        cli: None,
         verify: None,
         importance: openchef_core::Importance::High,
         status: openchef_core::StepStatus::Pending,
@@ -5575,7 +5660,7 @@ impl Env {
                         deny_rules: Vec::new(),
                         ask_rules: Vec::new(),
                         web_access: false,
-                        own_setup: false,
+                        own_setup: None,
                         env: Vec::new(),
                         approver: Arc::new(Deferring {
                             service: Arc::clone(&late),

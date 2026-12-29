@@ -22,8 +22,8 @@ host-critical actions.
    step, phase, elapsed, attempts, last 5 tool calls as `tool(arg)` one-liners, open
    findings), quota per pool, breaker signals, pending requests. Never raw output.
    Triggers: a request routed to Chef, a stall (no event for `stall_after`), a breaker
-   signal, a step boundary; plus a heartbeat at most every `[chef] heartbeat` (default
-   5 min) while any attempt runs; none while idle.
+   signal; plus a heartbeat at most every `[chef] heartbeat` (default 5 min) while any
+   attempt runs; none while idle. A step boundary no longer is one (D-149).
 3. Rotation: when the session's context passes 70 %, Chef writes a state summary, the
    session is replaced and starts from it.
 4. `[chef] enabled = true`, `heartbeat`, `stall_after`; `/chef off|on`, `openchef chef

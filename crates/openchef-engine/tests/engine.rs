@@ -185,7 +185,7 @@ async fn harness() -> Harness {
                 deny_rules: Vec::new(),
                 ask_rules: Vec::new(),
                 web_access: false,
-                own_setup: false,
+                own_setup: None,
                 env: Vec::new(),
                 approver: Arc::new(AllowAll),
                 ask_user: None,
@@ -282,6 +282,8 @@ impl Harness {
             title: "create done.txt".into(),
             prompt: "Create a file named done.txt.".into(),
             files: Vec::new(),
+            builds_on: Vec::new(),
+            cli: None,
             verify: verify.map(str::to_owned),
             importance: Importance::Normal,
             status: StepStatus::Pending,
@@ -982,9 +984,14 @@ async fn a_model_missing_from_the_plan_is_not_a_login() {
         FailureKind::NotInPlan,
         "Cursor: the account's plan does not include this model",
     )]);
+    h.codex.push([Turn::failing(
+        FailureKind::NotInPlan,
+        "Codex: the account's plan does not include this model",
+    )]);
     let id = h.run_task().await;
     h.run(&id).await.unwrap();
     let t = h.task(&id).await;
+    assert_eq!(h.attempts(&id).await.len(), 2, "the other agent was tried");
     let reason = t.reason.clone().unwrap_or_default();
     assert!(
         t.status == TaskStatus::NeedsAttention
@@ -992,6 +999,23 @@ async fn a_model_missing_from_the_plan_is_not_a_login() {
             && !reason.contains("not logged in")
             && reason.contains(&format!("openchef retry {id}")),
         "{t:?}"
+    );
+}
+
+/// D-162: a routed step whose agent's account lacks the model goes to the next agent.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_model_missing_from_the_plan_leaves_the_step_to_another_agent() {
+    let h = harness().await;
+    h.claude
+        .push([Turn::failing(FailureKind::NotInPlan, "not in the plan")]);
+    h.codex.push([Turn::editing("", write_done)]);
+    let id = h.run_task().await;
+    h.run(&id).await.unwrap();
+    assert_eq!(h.task(&id).await.status, TaskStatus::Done);
+    let a = h.attempts(&id).await;
+    assert!(
+        a.len() == 2 && a[0].status == AttemptStatus::Failed && a[1].runtime == "codex",
+        "{a:?}"
     );
 }
 

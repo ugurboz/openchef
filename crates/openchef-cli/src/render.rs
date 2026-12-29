@@ -4,7 +4,7 @@
 
 use std::io::{self, Write};
 
-use openchef_core::text::{first_line, sanitize_multiline as sanitize, short_sha};
+use openchef_core::text::{first_line, reason, sanitize_multiline as sanitize, short_sha};
 use openchef_core::{Approval, ApprovalKind, ApprovalStatus, AttemptStatus, DecidedBy, StepStatus};
 use openchef_engine::{Event, EventKind};
 use openchef_runtime::{EventBody, ToolCall};
@@ -17,6 +17,8 @@ pub(crate) struct Renderer<'w> {
     quiet: bool,
     /// Agent text is being streamed without a trailing newline.
     mid_text: bool,
+    /// Why the agent or its step stopped, as shown last.
+    told: String,
 }
 
 impl<'w> Renderer<'w> {
@@ -26,6 +28,7 @@ impl<'w> Renderer<'w> {
             json,
             quiet,
             mid_text: false,
+            told: String::new(),
         }
     }
 
@@ -76,6 +79,7 @@ impl<'w> Renderer<'w> {
                 if ev.status.as_deref() == Some(AttemptStatus::Succeeded.as_str()) {
                     Ok(())
                 } else {
+                    msg.clone_into(&mut self.told);
                     self.line(&format!(
                         "  agent {} stopped: {msg}",
                         ev.agent.as_deref().unwrap_or("")
@@ -86,7 +90,8 @@ impl<'w> Renderer<'w> {
                 if ev.status.as_deref() == Some(StepStatus::Verified.as_str()) {
                     self.line(&format!("  ✓ step {step} done ({})", short_sha(msg)))
                 } else {
-                    self.line(&format!("  ✗ step {step} failed: {msg}"))
+                    let why = reason(&mut self.told, msg);
+                    self.line(&format!("  ✗ step {step} failed{why}"))
                 }
             }
             EventKind::Notice => self.line(&format!("  · {msg}")),
@@ -282,6 +287,7 @@ impl<'w> Renderer<'w> {
         let msg = ev.message.as_deref().unwrap_or("");
         match ev.status.as_deref().unwrap_or("") {
             "running" if !msg.is_empty() && msg != "created" => {
+                self.told.clear();
                 self.line(&format!("◆ running ({msg})"))
             }
             "running" => Ok(()),
@@ -289,8 +295,14 @@ impl<'w> Renderer<'w> {
             "done" => self.line("✔ done"),
             "awaiting_approval" if !msg.is_empty() => self.line(&format!("⏸ {msg}")),
             "waiting_quota" => self.line(&format!("⏸ {}: {msg}", openchef_api::wait_label(msg))),
-            "needs_attention" => self.line(&format!("! needs attention: {msg}")),
-            "failed" => self.line(&format!("✖ failed: {msg}")),
+            "needs_attention" => {
+                let why = reason(&mut self.told, msg);
+                self.line(&format!("! needs attention{why}"))
+            }
+            "failed" => {
+                let why = reason(&mut self.told, msg);
+                self.line(&format!("✖ failed{why}"))
+            }
             "cancelled" => self.line("✖ cancelled"),
             other => self.line(&format!("◆ {other}")),
         }
@@ -426,6 +438,48 @@ mod tests {
         }
         r.finish().unwrap_or(());
         String::from_utf8(out).unwrap_or_default()
+    }
+
+    /// Live: a model the account refuses gave the same long error three times in a row.
+    #[test]
+    fn a_reason_is_told_once() {
+        let told = |kind, status: &str, why: &str| {
+            let mut e = ev(kind);
+            e.step = Some(1);
+            e.agent = Some("qwen-code".into());
+            e.status = Some(status.into());
+            e.message = Some(why.into());
+            e
+        };
+        let stop = |step: &str| {
+            [
+                told(EventKind::AttemptEnded, "failed", "not in the plan"),
+                told(EventKind::StepFinished, "failed", step),
+                told(EventKind::TaskStatus, "needs_attention", step),
+            ]
+        };
+        let once =
+            "  agent qwen-code stopped: not in the plan\n  ✗ step 1 failed\n! needs attention\n";
+        assert_eq!(render(&stop("not in the plan"), false), once);
+        // A retry that ends the same way says it again, and another reason is its own.
+        let again = told(EventKind::TaskStatus, "running", "retried by Chef");
+        let twice = [
+            &stop("not in the plan")[..],
+            &[again],
+            &stop("no agent left"),
+        ]
+        .concat();
+        let other = "  agent qwen-code stopped: not in the plan\n  ✗ step 1 failed: no agent left\n\
+                     ! needs attention\n";
+        assert_eq!(
+            render(&twice, false),
+            format!("{once}◆ running (retried by Chef)\n{other}")
+        );
+        assert_eq!(
+            render(&stop("not in the plan"), true),
+            "! needs attention: not in the plan\n",
+            "quiet shows no other line that has it"
+        );
     }
 
     #[test]

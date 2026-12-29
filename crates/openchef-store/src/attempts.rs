@@ -343,6 +343,23 @@ impl Store {
         .await
     }
 
+    /// The attempts of `task` whose agent finished a turn. In the others it never got to
+    /// the work's end: it could not start, or its CLI, account or connection stopped it.
+    pub async fn worked_attempts(&self, task: &TaskId) -> Result<Vec<i64>, Error> {
+        let task = task.clone();
+        self.read(move |c| {
+            query_all(
+                c,
+                "SELECT id FROM attempts a WHERE task_id = ?1 AND EXISTS (SELECT 1 FROM turns t \
+                 JOIN sessions n ON n.id = t.session_id WHERE n.attempt_id = a.id \
+                 AND t.status = 'completed') ORDER BY id",
+                [task.as_str()],
+                |r| Ok(r.get(0)?),
+            )
+        })
+        .await
+    }
+
     /// Every running attempt across all tasks, oldest first: after a daemon restart these
     /// are the attempts recovery resumes (§5.3).
     pub async fn running_attempts(&self) -> Result<Vec<Attempt>, Error> {

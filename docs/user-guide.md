@@ -26,8 +26,9 @@ few minutes it does itself, like Claude Code: it edits your folder directly, ask
 runs a command, and takes its last change back when you say so. On Claude it also has what
 your own Claude Code has: your connectors (Gmail, Notion, Vercel …), your skills and the
 project's, the web, and Claude's own subagents for a quick look in several places at once;
-it asks before it uses a connector, and "don't ask again" remembers your answer. Anything bigger is a task with its own worktree and OpenChef's checks. A change like this
-one becomes a single-step task, which OpenChef checks; a larger one, or one you ask to see
+it loads your connectors only when the work needs one, asks before it uses one, and "don't
+ask again" remembers your answer. Anything bigger is a task with its own worktree and
+OpenChef's checks. A change like this one becomes a single-step task, which OpenChef checks; a larger one, or one you ask to see
 first, gets a plan (step 2). Chef says what it started and why:
 
 ```text
@@ -159,7 +160,8 @@ Open the task in the TUI (`tab`, then `enter`) or follow it with
 
 OpenChef runs the step's `verify` command itself after the agent says it is done; a step
 counts as done only when it passes. An agent of a different provider reviews the step,
-and the branch is checked and audited as a whole at the end.
+and the branch is checked and audited as a whole at the end; with that audit, a step of
+normal importance needs no review of its own.
 
 In the TUI each running agent has a line under the conversation that says what it does
 at this moment. Press `↓` on an empty input, or type `/view`, to watch all of them live;
@@ -177,6 +179,25 @@ own words, even if the CLI still reports itself signed in, until a turn on it wo
 step, review or council plan and is never Chef, and what runs on it finishes. Chef moves to
 another CLI before its next turn. A task you pinned to that CLI waits for you. It stays off
 until you turn it on again (`[clis] off` in `config.toml`).
+
+When Chef should change its model while it has work in hand, because you chose another one
+or its quota runs low, it asks you first: the new model has to read the work again, which
+costs quota. **Move now** moves it with its next step; **When the work is done**, or no
+answer, leaves it where it is until then. Only a quota that is used up, or a CLI you turn
+off, moves it without asking.
+
+#### Steps side by side
+
+Steps run one after another unless you choose team mode: `ctrl+t`, or `/mode team`. New
+pipelines are then planned so that independent parts are steps of their own, and those run
+at the same time, each in its own worktree and, when a CLI is busy, on another one. A step
+waits for the steps whose results it uses and for those that change the same files; the plan
+box names them in its `after` line. It saves time only when the work has independent parts. In
+return more agents run at once.
+
+You can say who does which part: "the server by Codex, the page by Gemini". The plan box
+shows it in the step's `by` line. When that CLI is out of quota, another one takes the step
+and the task says so.
 
 ### 4. The result
 
@@ -318,4 +339,5 @@ An OS notification tells you when the task finishes or stops. Approving a deferr
 request resumes the agent's session with that request allowed; the step is verified
 again and the work committed with a `Deferred-Approval: <id>` trailer. The task then
 returns to where it was. Approve after the task has stopped; `openchef retry <task>`
-continues a step that needs attention.
+continues a step that needs attention. The list shows each task's state: one that is
+`done` finished without the request, so approve it only if you still want it.

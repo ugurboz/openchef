@@ -156,6 +156,8 @@ pub(crate) fn classify_error(message: &str) -> FailureKind {
         "membership required",
         "upgrade your plan",
         "not included in your plan",
+        // OpenCode lists Gemini models that an account without a project cannot run.
+        "requires a google cloud project",
     ]) {
         FailureKind::NotInPlan
     } else if has(&["resource_exhausted", "quota", "usage limit", "credits"]) {
@@ -657,6 +659,11 @@ mod tests {
                 FailureKind::NotInPlan,
             ),
             ("membership required", FailureKind::NotInPlan),
+            (
+                "Internal error: Google Gemini requires a Google Cloud project. Enable the \
+                 Gemini for Google Cloud API on a project you control",
+                FailureKind::NotInPlan,
+            ),
             ("503 Service Unavailable", FailureKind::RateLimited),
             (
                 "prompt is too long for the context window",

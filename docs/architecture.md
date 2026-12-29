@@ -65,7 +65,6 @@ exhausted, the task waits and resumes automatically after the earliest reset.
 - Remote/cloud execution, multi-user servers, web UI.
 - Hardware virtualization (`--vm`), egress allowlists and credential mediation: post-v1
   (§22).
-- OpenCode support (planned for v1.1; findings are already in `docs/research`).
 
 ---
 
@@ -274,11 +273,15 @@ Rules every adapter must follow:
   files always reach the host) with an explicit `--tools` allowlist and
   `--strict-mcp-config`. Web tools are off unless the agent enables them. OpenChef's MCP
   server exposes only `ask_user`. Chef's own session (`own_setup`, D-133) loads the user's
-  settings, connectors, skills and web tools instead (`--setting-sources user`, `--tools
+  settings, skills and web tools instead (`--setting-sources user`, `--tools
   default`), never a repository's; ask rules on commands, edits, web tools and `mcp__*`
-  bring each use to the approver. Its first turn does not wait for the user's connectors
-  (`CLAUDE_CODE_MCP_STARTUP_WAIT_MS=0`; else up to 30 s, because OpenChef passes a server of
-  its own): they connect meanwhile and Claude waits for the one it needs. Every session is
+  bring each use to the approver. The user's connectors come when Chef calls `use_connectors`
+  (D-160): the session goes on in a new process without `--strict-mcp-config`, whose first
+  turn waits up to 15 s for them (`CLAUDE_CODE_MCP_STARTUP_WAIT_MS`). The user's skills
+  are listed with the first words of their descriptions
+  (`SLASH_COMMAND_TOOL_CHAR_BUDGET=14000`, D-158). A `PostToolUse` hook (`openchef mcp
+  turn-ends`) ends the turn after Chef's last message when the daemon's answer to that call
+  says so (D-156). Every session is
   told of the project's `CLAUDE.md` or `AGENTS.md`, which neither kind loads.
 - **Turn correlation (D-009, D-012):** one `result` per user message; a turn ends on the
   result whose per-process `result_index` matches it. Interrupt waits for the owed
@@ -307,9 +310,9 @@ Rules every adapter must follow:
   `thread/start.config.mcp_servers`. Codex asks before each MCP tool call
   (`mcpServer/elicitation/request`, `codex_approval_kind: "mcp_tool_call"`); the approval
   service auto-accepts it for OpenChef's own tool and evaluates any other MCP tool.
-- The app-server protocol is marked **experimental** upstream. The adapter pins the
-  protocol shapes it uses (generated with `codex app-server generate-json-schema`, stored
-  under `crates/openchef-runtime/src/codex/schema/`) and refuses to run on a mismatch.
+- The app-server protocol is marked **experimental** upstream. The adapter declares only the
+  shapes it uses (`crates/openchef-runtime/src/codex/protocol.rs`), ignores fields it does
+  not know and checks those it depends on where it reads them.
 - **Fallback transport: `codex exec --json` + `codex exec resume --json <thread_id>`**,
   one process per turn, verified in Phase 0. It has no live approvals, so it only runs in
   modes where no prompt is needed (`plan` → `--sandbox read-only`, `acceptEdits`/`auto`
@@ -335,10 +338,21 @@ Rules every adapter must follow:
   outside reads); anything else escapes with `BypassSandbox` and reaches
   `session/request_permission`, answered by option `kind`. File edits always ask.
 - **Structured output (D-017):** schema appended to the prompt, the answer extracted and
-  validated, one repair prompt; the final answer is the text after the last tool call.
+  validated, at most two repair prompts; the final answer is the text after the last tool call.
   Turn end is the `session/prompt` response, after a barrier on preceding updates.
 - **Quota:** no L1 source. L2 asks the CLI itself, `agy usage --json` (§10); an agy
   without it stays unknown.
+
+### 6.5 OpenCode, Cursor and the ACP registry
+
+All of them speak ACP through the shared session in `src/acp/`.
+
+- **OpenCode (D-090)** always runs in OpenChef's sandbox, and every tool asks.
+- **Cursor (D-091, D-107)** is confined like OpenCode. Two programs carry that name: Grok
+  Build asks before edits; the date builds never do, so they are never Chef.
+- **Every other ACP agent on the machine (D-095, D-102)** is found through the official ACP
+  registry. It asks for permissions in its `default` mode; one without such a mode runs only
+  confined.
 
 ---
 
@@ -598,7 +612,9 @@ above the table.
 4. **Implement → verify → review → fix**, per step:
    1. The implementer works in the step's worktree (§7.2 retries apply).
    2. OpenChef runs verification; failures go back to the implementer (§7.2).
-   3. A reviewer from a different provider reads the step's diff in `plan` mode.
+   3. A reviewer from a different provider reads the step's diff in `plan` mode. A `low`
+      or `normal` step of work whose audit is `high` or `critical` is left to that audit
+      (D-161).
    4. Blockers/majors open a fix turn in the implementer's session. The implementer may
       fix or **rebut** a finding with evidence. A rebuttal goes to an arbiter on a third
       pool if one is available; without one the finding is marked `disputed`, recorded
@@ -613,8 +629,10 @@ above the table.
    (D-112); nits go to the report. The task is `reviewing` meanwhile. The verification is every
    distinct step command; a failure is a blocker. The fix round is one step appended to
    the plan (a plan has at most 7 steps, the audit may add an 8th); it is not reviewed
-   again, and the task is audited once (D-042). When no such provider is free, or quota
-   lowered the depth, the audit is skipped and Chef reads the whole diff before it merges.
+   again, and the task is audited once (D-042). When no such provider is free, a new session
+   of one that did write steps audits; an auditor of steps that nobody reviewed goes through
+   the request's rules one by one (D-151). When nobody can, or quota lowered the depth, the
+   audit is skipped and Chef reads the whole diff before it merges.
 
 **Circuit breakers** (always on):
 
@@ -647,7 +665,8 @@ Three things from the past reach the agents. All are hints; none allows anything
   `docs`, `general`; guessed from a step's files and title): finished attempts, those whose
   checks passed, and the serious findings on them. The work counts for the agent whose model
   did it, also when Chef laid that model over another agent. An attempt that ran out of
-  quota, was stopped or never opened a session does not count. `list_models` tells Chef the record. The
+  quota, that the account refused, was stopped or never opened a session does not count.
+  `list_models` tells Chef the record. The
   `auto` strategy (§7.4) multiplies an agent's score by 0.7 to 1 for it, from five attempts
   on.
 - **The user's answers.** How often the user allowed and refused each kind of request, for
@@ -675,8 +694,11 @@ OpenChef's built-in OS sandbox (§21.3); the worktrees are the same either way.
   after the task, or the 2–3 commits Chef chose for a large task. The step commits stay
   on the task's branch; they are OpenChef's checkpoints, not the user's history.
 - **`team`** — the task gets an integration branch `openchef/<task-id>`. Independent steps
-  (steps whose `files` scopes do not overlap) run in parallel, each in its own worker
-  worktree on `openchef/<task-id>-step-N` (D-041). A merge queue integrates finished steps one at
+  (neither builds on the other, `builds_on`, and their `files` scopes do not overlap) run in
+  parallel, each in its own worker worktree on `openchef/<task-id>-step-N` (D-041, D-150).
+  The planner is told to plan for it, and a step whose CLI is full goes to another CLI, also
+  when Chef chose that one for the task; only a CLI the plan names for the step (`cli`, when
+  the request says who does the part) is waited for (D-153). A merge queue integrates finished steps one at
   a time: rebase onto the integration branch → run verification → fast-forward. A rebase
   conflict sends the step back to its agent with the conflict as the next turn message.
 
@@ -1009,7 +1031,6 @@ missing or foreign token is refused (`-32004`).
   `settings.toml` (permissions, as in §9), project-level `.openchef/settings.toml`.
 - `openchef init` detects installed CLIs (`claude`, `codex`, `agy`), their versions and
   login state, asks which plan each account has, and writes pools and agents accordingly.
-  Example profiles live in `docs/examples/`.
 
 ```toml
 [pools.claude-max]
@@ -1083,7 +1104,8 @@ crates/
   openchef-permissions/     rule parser, shell parsing, evaluator, risk classes
   openchef-sandbox/         OS sandbox: Seatbelt, Landlock+seccomp, Windows tokens (unsafe ok)
   openchef-runtime/         Runtime/Session contract, events, linerpc, rawlog, turn queue
-    src/claude/ src/codex/ src/acp/ src/agy/   adapters (acp: the shared ACP session)
+    src/claude/ src/codex/ src/agy/ src/opencode/ src/cursor/ src/generic/   adapters
+    src/acp/                the ACP session the last four share
   openchef-fake/            scriptable in-process fake runtime used by tests (a library)
   openchef-gitws/           worktrees, commits, patches, merge queue
   openchef-quota/           sources (L1/L2/L3), normalization, health, admission, probes
@@ -1170,9 +1192,6 @@ Spikes for the Rust rewrite (R1), each with a findings note in `docs/research/`:
 - **Live tests** against real CLIs run only with `OPENCHEF_LIVE=1`, never in CI, and use
   the cheapest models.
 - **CI matrix:** macOS, Linux, Windows on every pull request.
-- **Ported tests first:** a crate ported from the Go reference brings the Go package's
-  tests over first (same names in `snake_case`, same cases), then the code that makes
-  them pass. A Go test that is dropped needs a reason in the PR.
 - **Stress:** timing-sensitive crates (`procs`, `store`, `runtime`, `engine`, `daemon`,
   `sandbox`) are run 50 times per OS on pull requests that touch them; a flake is a bug.
   The Go history shows these runs catch races and timing bugs that single runs miss.
@@ -1375,7 +1394,6 @@ Planned, not promised; each needs a spike and an amendment before work starts.
 - **Egress control and credential mediation:** a host-side proxy that allowlists
   destinations and keeps real credentials out of the confined environment. Depends on
   each CLI accepting a proxy or base-URL override without breaking its login.
-- **OpenCode runtime** (findings already in `docs/research`).
 - **Graphical clients:** a Tauri desktop app or a local web view as daemon API clients.
   Includes a menu-bar / tray progress icon: the TUI's progress tree (one leaf per agent
   session, growing with the pipeline's phases) outside the terminal.

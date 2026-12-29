@@ -4390,6 +4390,42 @@ fn events_name_what_runs_not_the_agents_config_name() {
     );
 }
 
+/// An agent, its step and its task stop for one reason: the transcript tells it once.
+#[test]
+fn a_reason_is_told_once() {
+    let id: TaskId = A.parse().unwrap();
+    let mut t = openchef_tui::transcript::Transcript::default();
+    for (kind, status, why) in [
+        (EventKind::AttemptEnded, "failed", "not in the plan"),
+        (EventKind::StepFinished, "failed", "not in the plan"),
+        (EventKind::TaskStatus, "needs_attention", "not in the plan"),
+        (EventKind::TaskStatus, "running", "retried by Chef"),
+        (EventKind::AttemptEnded, "failed", "not in the plan"),
+        (EventKind::StepFinished, "failed", "no agent left"),
+        (EventKind::TaskStatus, "failed", "no agent left"),
+    ] {
+        let mut e = Event::new(&id, time::OffsetDateTime::UNIX_EPOCH, kind);
+        e.agent = Some("qwen-code".into());
+        e.step = Some(1);
+        e.status = Some(status.into());
+        e.message = Some(why.into());
+        t.push(&e);
+    }
+    let text: Vec<String> = t.lines().iter().map(ToString::to_string).collect();
+    assert_eq!(
+        text,
+        [
+            "  agent qwen-code stopped: not in the plan",
+            "  ✗ step 1 failed",
+            "! needs attention",
+            "◆ running (retried by Chef)",
+            "  agent qwen-code stopped: not in the plan",
+            "  ✗ step 1 failed: no agent left",
+            "✖ failed",
+        ]
+    );
+}
+
 /// #503: the transcript and the event line say a full pool waits for a free session,
 /// and keep "waiting for quota" for a real quota wait.
 #[test]

@@ -684,12 +684,17 @@ mod tests {
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
+        // A look that ends replaces what the last one saw, this task too.
+        let before: openchef_core::TaskId = "bbbbbbbbb2".parse().unwrap();
         for active in [false, true] {
-            *h.unmerged.lock().unwrap() = Unmerged::default();
+            {
+                let mut seen = h.unmerged.lock().unwrap();
+                seen.looked = None;
+                seen.tasks.insert(before.clone());
+            }
             let _listed = h.list(json!({ "active": active })).await.unwrap();
-            // The look goes on in the background, longer on a busy machine.
-            for _ in 0..1000 {
-                if !h.unmerged.lock().unwrap().tasks.is_empty() {
+            for _ in 0..3000 {
+                if !h.unmerged.lock().unwrap().tasks.contains(&before) {
                     break;
                 }
                 tokio::time::sleep(Duration::from_millis(10)).await;

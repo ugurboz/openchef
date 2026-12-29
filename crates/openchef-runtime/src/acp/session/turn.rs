@@ -11,8 +11,8 @@ use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    Actor, BARRIER_TIMEOUT, EXIT_WAIT, Internal, MAX_RESUMES_AFTER_REFUSAL, Prompted, TurnState,
-    after_refusal, lock, validate,
+    Actor, BARRIER_TIMEOUT, EXIT_WAIT, Internal, MAX_REPAIRS, MAX_RESUMES_AFTER_REFUSAL, Prompted,
+    TurnState, after_refusal, lock, validate,
 };
 use crate::acp::protocol::{PromptResult, add_usage, classify_error, stop_failure};
 use crate::acp::start_error;
@@ -90,7 +90,7 @@ impl Actor {
             cost_base: self.cost,
             usage: Usage::default(),
             schema,
-            repaired: false,
+            repairs: 0,
             interrupting: false,
             perms: self.life.child_token(),
             done: CancellationToken::new(),
@@ -221,9 +221,9 @@ impl Actor {
             Some(schema) => match validate(schema, &final_text) {
                 Ok(doc) => Some(doc),
                 // A turn that was stopped is not asked again.
-                Err(problem) if !t.repaired && stop.is_none() && !t.interrupting => {
-                    // agy has no native structured output (m1-findings §4): one repair.
-                    t.repaired = true;
+                Err(problem) if t.repairs < MAX_REPAIRS && stop.is_none() && !t.interrupting => {
+                    // agy has no native structured output (m1-findings §4).
+                    t.repairs += 1;
                     t.text.clear();
                     return self.send_prompt(turn, generation, &schema::repair(&problem));
                 }
@@ -383,13 +383,10 @@ fn failure_of(e: &linerpc::Error, stopped: Option<&str>) -> (Option<FailureKind>
     match e {
         E::Closed { .. } | E::Write { .. } => (
             Some(FailureKind::Crashed),
-            format!(
-                "session/prompt: {}",
-                stopped.map_or_else(|| e.to_string(), str::to_owned)
-            ),
+            stopped.map_or_else(|| e.to_string(), |why| format!("session/prompt: {why}")),
         ),
-        E::Decode { .. } => (Some(FailureKind::Protocol), format!("session/prompt: {e}")),
-        E::Rpc { .. } | E::Cancelled { .. } => (None, format!("session/prompt: {e}")),
+        E::Decode { .. } => (Some(FailureKind::Protocol), e.to_string()),
+        E::Rpc { .. } | E::Cancelled { .. } => (None, e.to_string()),
     }
 }
 
@@ -411,6 +408,8 @@ mod tests {
             message: "missing field".into(),
         };
         let closed = linerpc::Error::Closed { method: method() };
+        // The error names the method itself: `session/prompt: session/prompt: …` was seen.
+        assert_eq!(failure_of(&closed, None).1, closed.to_string());
         assert_eq!(failure_of(&write, None).0, Some(FailureKind::Crashed));
         assert_eq!(failure_of(&decode, None).0, Some(FailureKind::Protocol));
         assert_eq!(

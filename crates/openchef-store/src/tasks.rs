@@ -61,7 +61,7 @@ pub struct StepChange {
 pub(crate) const TASK_COLUMNS: &str = "id, kind, status, prompt, repo_root, base_commit, mode, backend, importance, \
      permission_mode, agent_pin, branch, worktree, resume_at, reason, created_at, updated_at, unattended, workspace, verify, plan_approved_by_user, conversation_id, model_pin, needs, council, chef_pick, base_branch";
 
-const STEP_COLUMNS: &str = "task_id, idx, title, prompt, files, verify, importance, status, retries, verified_commit, updated_at";
+const STEP_COLUMNS: &str = "task_id, idx, title, prompt, files, verify, importance, status, retries, verified_commit, updated_at, builds_on, cli";
 
 pub(crate) fn scan_task(r: &Row<'_>) -> Result<Task, Error> {
     let text = |i: usize| -> Result<String, Error> { Ok(r.get::<_, String>(i)?) };
@@ -119,12 +119,18 @@ fn parse_needs(text: &str) -> Result<Vec<Capability>, Error> {
 
 pub(crate) fn scan_step(r: &Row<'_>) -> Result<Step, Error> {
     let files: String = r.get(4)?;
+    let builds_on: String = r.get(11)?;
     Ok(Step {
         task_id: parse_enum("steps.task_id", &r.get::<_, String>(0)?)?,
         index: r.get(1)?,
         title: r.get(2)?,
         prompt: r.get(3)?,
         files: parse_files(&files)?,
+        builds_on: serde_json::from_str(&builds_on).map_err(|_| Error::Corrupt {
+            column: "steps.builds_on",
+            value: builds_on,
+        })?,
+        cli: r.get(12)?,
         verify: r.get(5)?,
         importance: parse_enum("steps.importance", &r.get::<_, String>(6)?)?,
         status: parse_enum("steps.status", &r.get::<_, String>(7)?)?,
@@ -150,9 +156,12 @@ pub(crate) fn insert_step(
 ) -> Result<(), Error> {
     let files = serde_json::to_string(&s.files)
         .map_err(|e| Error::Invalid(format!("step {} files: {e}", s.index)))?;
+    let builds_on = serde_json::to_string(&s.builds_on)
+        .map_err(|e| Error::Invalid(format!("step {} builds_on: {e}", s.index)))?;
     let _ = tx.execute(
         "INSERT INTO steps (task_id, idx, title, prompt, files, verify, importance, status, retries, \
-         verified_commit, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+         verified_commit, updated_at, builds_on, cli) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
         params![
             id.as_str(),
             s.index,
@@ -164,7 +173,9 @@ pub(crate) fn insert_step(
             s.status.as_str(),
             s.retries,
             s.verified_commit.as_deref().and_then(non_empty),
-            now
+            now,
+            builds_on,
+            s.cli.as_deref().and_then(non_empty)
         ],
     )?;
     Ok(())
@@ -314,6 +325,28 @@ impl Store {
         self.read(move |c| {
             let mut stmt = c.prepare(&sql)?;
             let rows = stmt.query_map([], |r| Ok(scan_task(r)))?;
+            rows.map(|r| r?).collect()
+        })
+        .await
+    }
+
+    /// The tasks of a conversation that changed their status since `since`, with nothing
+    /// of Chef's after it there, oldest first: a daemon that stopped may not have told
+    /// Chef. A line of OpenChef's own counts when it names the task.
+    ///
+    /// # Errors
+    ///
+    /// When the database fails or holds a malformed task.
+    pub async fn untold(&self, since: OffsetDateTime) -> Result<Vec<Task>, Error> {
+        self.read(move |c| {
+            let mut stmt = c.prepare(&format!(
+                "SELECT {TASK_COLUMNS} FROM tasks WHERE conversation_id IS NOT NULL AND \
+                 updated_at >= ?1 AND NOT EXISTS (\
+                 SELECT 1 FROM messages m WHERE m.role = 'chef' AND \
+                 m.conversation_id = tasks.conversation_id AND m.at >= tasks.updated_at AND \
+                 (m.line = 0 OR instr(m.text, tasks.id) > 0)) ORDER BY updated_at, id"
+            ))?;
+            let rows = stmt.query_map([format_time(since)], |r| Ok(scan_task(r)))?;
             rows.map(|r| r?).collect()
         })
         .await

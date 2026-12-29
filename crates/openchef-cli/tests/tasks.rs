@@ -200,7 +200,7 @@ fn spec(approver: Arc<dyn Approver>) -> SessionSpec {
         deny_rules: Vec::new(),
         ask_rules: Vec::new(),
         web_access: false,
-        own_setup: false,
+        own_setup: None,
         env: Vec::new(),
         approver,
         ask_user: None,
@@ -852,7 +852,8 @@ fn deferred_lists_and_rejects() {
         code == exit::OK
             && table.contains("git push origin main")
             && table.contains("network")
-            && table.contains(&id),
+            && table.contains(&format!("{id}  running"))
+            && !table.contains("finished without it"),
         "deferred: {err}\n{table}"
     );
     let n = deferred.id.to_string();
@@ -870,6 +871,15 @@ fn deferred_lists_and_rejects() {
     assert!(out.contains("nothing was deferred"), "{out}");
     let (code, _, _) = e.cli(&["cancel", &id]);
     assert_eq!(code, exit::OK);
+}
+
+/// The list tells the user that the task got there without the deferred request.
+fn says_the_task_is_done(e: &CliEnv, id: &str) {
+    let list = e.cli(&["deferred"]).1;
+    assert!(
+        list.contains(&format!("{id}  done")) && list.contains("finished without it"),
+        "{list}"
+    );
 }
 
 /// R7.2 acceptance: a request deferred while the user was away is approved afterwards.
@@ -905,6 +915,7 @@ fn deferred_approve_finishes_the_work() {
         "deferred: {err}\n{table}"
     );
     let n = deferred[0].id.to_string();
+    says_the_task_is_done(&e, &id);
 
     let (code, out, err) = e.cli(&["deferred", "approve", &n]);
     assert!(
@@ -2445,4 +2456,25 @@ fn chat_prints_chefs_answer() {
         (exit::OK, format!("chef heard: {said}\n").as_str()),
         "{err}"
     );
+}
+
+/// D-156: the hook after Chef's last words needs neither a daemon nor a token.
+#[test]
+fn turn_ends_answers_the_hook() {
+    let home = tempfile::tempdir().unwrap();
+    let (from_cli, to_test) = std::io::pipe().unwrap();
+    let writer = Mutex::new(Some(to_test));
+    let mut deps = deps_for(home.path());
+    deps.mcp_stdio = Some(Arc::new(move || {
+        let call =
+            r#"{"tool_response":[{"type":"text","text":"said (message 4); your turn ends here"}]}"#;
+        (
+            Box::new(call.as_bytes()) as Box<dyn std::io::Read + Send>,
+            Box::new(writer.lock().unwrap().take().unwrap()) as Box<dyn std::io::Write + Send>,
+        )
+    }));
+    let (code, _, err) = cli_with(&deps, &["mcp", "turn-ends"]);
+    assert_eq!(code, exit::OK, "{err}");
+    let answer: serde_json::Value = serde_json::from_reader(from_cli).unwrap();
+    assert_eq!(answer["continue"], false);
 }

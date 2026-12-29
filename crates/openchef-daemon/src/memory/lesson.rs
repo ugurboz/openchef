@@ -100,6 +100,8 @@ mod tests {
             title: title.into(),
             prompt: "p".into(),
             files: Vec::new(),
+            builds_on: Vec::new(),
+            cli: None,
             verify: verify.map(str::to_owned),
             importance: Importance::Normal,
             status: StepStatus::Verified,

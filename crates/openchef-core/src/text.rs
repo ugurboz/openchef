@@ -20,6 +20,16 @@ pub fn sanitize_multiline(s: &str) -> String {
         .collect()
 }
 
+/// `: <why>` after the name of a stop, or nothing when `told`, the reason shown last, is
+/// the same: an agent, its step and its task stop for one reason, and each event has it.
+pub fn reason(told: &mut String, why: &str) -> String {
+    if why.is_empty() || told == why {
+        return String::new();
+    }
+    why.clone_into(told);
+    format!(": {why}")
+}
+
 /// The first line, sanitized and cut to `limit` characters.
 #[must_use]
 pub fn first_line(s: &str, limit: usize) -> String {

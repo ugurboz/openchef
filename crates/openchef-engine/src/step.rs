@@ -116,20 +116,13 @@ impl Run<'_> {
             let agent = match (&carry, named) {
                 (Some(c), _) => c.agent.clone(),
                 (None, Some(a)) => a,
-                (None, None) => {
-                    match self
-                        .e
-                        .cfg
-                        .router
-                        .route(&self.task, &self.steps[i], &progress.exclude)
-                    {
-                        Ok(a) => a,
-                        Err(no) => {
-                            self.no_agent(no, earliest_reset).await?;
-                            return Ok(false);
-                        }
+                (None, None) => match self.routed(i, &progress.exclude) {
+                    Ok(a) => a,
+                    Err(no) => {
+                        self.no_agent(no, earliest_reset).await?;
+                        return Ok(false);
                     }
-                }
+                },
             };
             let end = self
                 .attempt(i, &agent, kind, &msg, &mut progress, carry.take())
@@ -173,6 +166,20 @@ impl Run<'_> {
                 }
             }
         }
+    }
+
+    /// The agent for step `i`. The task says so when Chef's pick cannot take it (D-108);
+    /// with a pool in `exclude` it said why that agent stopped already.
+    fn routed(&self, i: usize, exclude: &[String]) -> Result<Agent, NoAgent> {
+        let (router, step) = (&self.e.cfg.router, &self.steps[i]);
+        let agent = router.route(&self.task, step, exclude)?;
+        if exclude.is_empty()
+            && let Some((_, why)) = router.stands_in(&self.task, step)
+        {
+            let runs = agent.runs();
+            self.notice(step.index, None, format!("{runs} takes this step: {why}"));
+        }
+        Ok(agent)
     }
 
     /// The next agent's turn after `from` ran out of quota on `pool`, told so.
@@ -654,7 +661,9 @@ impl Run<'_> {
                 TurnEnd::Failed(mut f) => match f.kind {
                     FailureKind::RateLimited
                         if rate_limits > 0
-                            && self.free_to_hand_over(i, agent, progress).await? =>
+                            && self
+                                .free_to_hand_over(i, agent, progress, Duration::ZERO)
+                                .await? =>
                     {
                         // A short limit, not a spent quota: the pool is not out for long.
                         let soon = self.e.now() + lim.max_backoff;
@@ -715,6 +724,24 @@ impl Run<'_> {
                         );
                         return self.give_up(i, a, live.take(), &reason).await;
                     }
+                    // Nothing is lost, and one refusal must not stop the whole task (D-162).
+                    FailureKind::NotInPlan
+                        if self
+                            .free_to_hand_over(i, agent, progress, lim.max_backoff)
+                            .await? =>
+                    {
+                        let why = f.message;
+                        self.close_quietly(live.take(), index, a.id).await;
+                        self.store()
+                            .end_attempt(a.id, AttemptStatus::Failed, &why)
+                            .await?;
+                        self.attempt_ended(index, a, agent, AttemptStatus::Failed, &why);
+                        return Ok(AttemptEnd::CouldNotStart {
+                            pool: agent.pool.clone(),
+                            from: agent.name.clone(),
+                            why,
+                        });
+                    }
                     // Not a login: signing in again does not help (#594).
                     FailureKind::NotInPlan => {
                         let reason = format!(
@@ -745,13 +772,14 @@ impl Run<'_> {
         }
     }
 
-    /// Whether a rate-limited `agent` may hand step `i` over at once (D-124): it changed no
-    /// file yet, so nothing is lost, and an agent on another pool can take the step now.
+    /// Whether `agent` may hand step `i` over at once (D-124): it changed no file yet, so
+    /// nothing is lost, and an agent on another pool can take the step within `wait`.
     async fn free_to_hand_over(
         &self,
         i: usize,
         agent: &Agent,
         progress: &Progress,
+        wait: Duration,
     ) -> Result<bool, Error> {
         let mut exclude = progress.exclude.clone();
         exclude.push(agent.pool.clone());
@@ -760,7 +788,11 @@ impl Run<'_> {
             .cfg
             .router
             .route(&self.task, &self.steps[i], &exclude);
-        Ok(other.is_ok() && self.worktree()?.changed().await?.is_empty())
+        let soon = self.e.now() + wait;
+        let free = other
+            .err()
+            .is_none_or(|no| no.resume_at.is_some_and(|at| at <= soon));
+        Ok(free && self.worktree()?.changed().await?.is_empty())
     }
 
     /// The request as it stands now: the user may have changed it since (D-111).

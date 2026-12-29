@@ -74,13 +74,19 @@ pub fn daemon_options(
     }
 }
 
-/// Hands Chef the messages the last daemon stopped on (D-122).
+/// Hands Chef what the last daemon stopped on (D-122): the messages it had not answered
+/// and the tasks it had said nothing about since they stopped or ended.
 async fn answer_what_was_left(service: &Service, chef: &Chef) {
-    match crate::chat::unanswered(service).await {
-        Ok(left) => chef.unanswered(left).await,
-        // The daemon works without them.
-        Err(e) => log(&format!("read unanswered messages: {e}")),
-    }
+    // The daemon works without them.
+    let said = crate::chat::unanswered(service).await.unwrap_or_else(|e| {
+        log(&format!("read unanswered messages: {e}"));
+        Vec::new()
+    });
+    let tasks = crate::chat::untold(service).await.unwrap_or_else(|e| {
+        log(&format!("read untold tasks: {e}"));
+        Vec::new()
+    });
+    chef.left(said, tasks).await;
 }
 
 fn log(line: &str) {
@@ -152,6 +158,7 @@ async fn services(
         away: Some(Arc::clone(&away)),
         copies: Some(chef_copies(&paths.shadow)),
         memory: Some(memory.clone()),
+        failures: failures.clone(),
     };
     methods.extend(crate::memory::memory_methods(memory, paths.config.clone()));
     methods.extend(crate::chef::chef_methods(
@@ -162,7 +169,10 @@ async fn services(
     methods.extend(crate::away::away_methods(away));
     methods.extend(crate::sandbox::system_check_methods());
     methods.extend(crate::clis::system_methods(failures));
-    methods.extend(crate::chat::chat_methods(chat, on_said(chef.clone())));
+    methods.extend(crate::chat::chat_methods(
+        chat,
+        on_said(chef.clone(), Arc::clone(&catalog)),
+    ));
     answer_what_was_left(&service, &chef).await;
     methods.extend(crate::projects::project_methods(finder));
     methods.extend(crate::gc::start(&service, cfg.retention.days, &paths));
@@ -194,10 +204,13 @@ async fn services(
     })
 }
 
-/// Hands Chef what the user says.
-fn on_said(chef: Chef) -> crate::chat::OnSaid {
+/// Hands a message to Chef, and has the model lists read meanwhile: Chef asks for them
+/// before it gives work out, and a CLI may take 20 s to answer.
+fn on_said(chef: Chef, catalog: Arc<crate::catalog::Catalog>) -> crate::chat::OnSaid {
     Arc::new(move |said| {
-        let chef = chef.clone();
+        let (chef, catalog) = (chef.clone(), Arc::clone(&catalog));
+        // What it reads is kept in the catalog; the task needs no handle.
+        drop(tokio::spawn(async move { catalog.current().await }));
         Box::pin(async move { chef.said(said).await })
     })
 }
@@ -647,7 +660,7 @@ impl SessionDeps {
             deny_rules: policy.deny_rules,
             ask_rules: policy.ask_rules,
             web_access: false,
-            own_setup: false,
+            own_setup: None,
             env,
             approver: Arc::new(PolicyApprover {
                 queue: Arc::new(self.queue.clone()),
