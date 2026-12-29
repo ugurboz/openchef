@@ -5472,6 +5472,17 @@ impl Desk {
         conv
     }
 
+    /// Waits until `n` turns reached Chef's sessions.
+    async fn turns_sent(&self, n: usize) {
+        let sent = async {
+            while self.rig.fake.turns().len() < n {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        let in_time = tokio::time::timeout(Duration::from_secs(20), sent).await;
+        assert!(in_time.is_ok(), "{:?}", self.rig.fake.turns());
+    }
+
     /// `say` in `conversation`: the answer, and whether it ends the turn.
     async fn says(&self, conversation: i64, finished: bool) -> (openchef_api::ChefActResult, bool) {
         let args = serde_json::json!({
@@ -5634,8 +5645,8 @@ async fn connectors_load_when_chef_asks() {
     };
     let r = load().await;
     assert!(r.text.ends_with(openchef_api::TURN_ENDS), "{r:?}");
-    let next = |s: &Status| s.state == "thinking" && s.turns == 1;
-    d.rig.until("goes on by itself", next).await;
+    // By itself; Chef "thinks" already while the session opens.
+    d.turns_sent(2).await;
     let calls = d.rig.fake.calls();
     let opened: Vec<(CallKind, &str, bool)> = calls
         .iter()
@@ -5666,17 +5677,15 @@ async fn a_lost_session_opens_anew_with_the_connectors() {
     let d = Desk::open().await;
     let _conv = d.chef_works().await;
     // The first session is open; the next one is to fail.
-    while d.rig.fake.turns().is_empty() {
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
+    d.turns_sent(1).await;
     d.rig.fake.fail_next_open(openchef_runtime::Error::Start {
         runtime: "claude",
         message: "no conversation found".into(),
     });
     let args = serde_json::json!({"reason": "mail"});
     assert!(!d.hands.act("use_connectors", args).await.refused);
-    let next = |s: &Status| s.state == "thinking" && s.turns == 1;
-    d.rig.until("goes on by itself", next).await;
+    // By itself; Chef "thinks" already while the session opens.
+    d.turns_sent(2).await;
     let calls = d.rig.fake.calls();
     let last = calls.iter().rev().find_map(|c| {
         let setup = c.spec.as_ref()?.own_setup.as_ref()?;
