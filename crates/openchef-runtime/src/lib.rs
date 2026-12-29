@@ -37,7 +37,7 @@ pub use event::{
 };
 pub use program::{Launch, ProgramProblem, resolve_launch, resolve_program};
 pub use spec::{
-    INVARIANT_DENY_RULES, McpServer, OnSpawn, Runtime, Session, SessionRef, SessionSpec,
-    TurnEvents, TurnInput, nearest_effort, parse_mode,
+    INVARIANT_DENY_RULES, McpServer, OnSpawn, OwnSetup, Runtime, Session, SessionRef, SessionSpec,
+    ToolHook, TurnEvents, TurnInput, nearest_effort, parse_mode,
 };
 pub use turn::TurnSender;

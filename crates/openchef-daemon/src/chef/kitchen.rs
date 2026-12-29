@@ -111,7 +111,15 @@ impl Kitchen for DaemonKitchen {
                 .collect(),
             ask_rules: Vec::new(),
             web_access: false,
-            own_setup: true,
+            own_setup: Some(openchef_runtime::OwnSetup {
+                after: Some(openchef_runtime::ToolHook {
+                    tools: ["say", "approve", "deny", "answer", "set_project"]
+                        .map(|t| format!("{}{t}", super::actor::CHEF_TOOLS))
+                        .to_vec(),
+                    command: self.exe.clone(),
+                    args: vec!["mcp".to_owned(), "turn-ends".to_owned()],
+                }),
+            }),
             env: crate::env::session_env(&self.env, self.pools.get(&agent.pool)),
             approver: Arc::clone(&self.tools) as Arc<dyn openchef_runtime::Approver>,
             ask_user: Some(openchef_runtime::McpServer {

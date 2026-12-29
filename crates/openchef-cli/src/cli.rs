@@ -254,6 +254,8 @@ pub(crate) enum McpCommand {
     AskUser(AskUserArgs),
     /// Serve Chef's tools on stdin/stdout for Chef's session (D-046).
     Chef,
+    /// The hook after Chef's last words: tells Claude Code whether the turn ends (D-156).
+    TurnEnds,
 }
 
 #[derive(Debug, clap::Args)]

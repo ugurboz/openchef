@@ -1,6 +1,7 @@
 //! `openchef mcp ask-user`: the stdio MCP server agents' CLIs start (D-024). It is
 //! hidden: OpenChef runs it, people do not.
 
+use std::io::{Read as _, Write as _};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -90,6 +91,16 @@ impl Asker for DaemonAsker {
             }
         })
     }
+}
+
+/// `openchef mcp turn-ends`: answers Claude Code's hook from the call it hands over; the
+/// daemon has already decided.
+pub(crate) fn turn_ends(deps: &Deps) -> anyhow::Result<i32> {
+    let (mut reader, mut writer) = stdio(deps);
+    let mut call = String::new();
+    reader.read_to_string(&mut call)?;
+    writeln!(writer, "{}", openchef_api::turn_ends(&call))?;
+    Ok(exit::OK)
 }
 
 /// `openchef mcp chef`: Chef's tools, each forwarded to the daemon's `chef/act` with

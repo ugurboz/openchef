@@ -200,7 +200,7 @@ fn spec(approver: Arc<dyn Approver>) -> SessionSpec {
         deny_rules: Vec::new(),
         ask_rules: Vec::new(),
         web_access: false,
-        own_setup: false,
+        own_setup: None,
         env: Vec::new(),
         approver,
         ask_user: None,
@@ -2456,4 +2456,25 @@ fn chat_prints_chefs_answer() {
         (exit::OK, format!("chef heard: {said}\n").as_str()),
         "{err}"
     );
+}
+
+/// D-156: the hook after Chef's last words needs neither a daemon nor a token.
+#[test]
+fn turn_ends_answers_the_hook() {
+    let home = tempfile::tempdir().unwrap();
+    let (from_cli, to_test) = std::io::pipe().unwrap();
+    let writer = Mutex::new(Some(to_test));
+    let mut deps = deps_for(home.path());
+    deps.mcp_stdio = Some(Arc::new(move || {
+        let call =
+            r#"{"tool_response":[{"type":"text","text":"said (message 4); your turn ends here"}]}"#;
+        (
+            Box::new(call.as_bytes()) as Box<dyn std::io::Read + Send>,
+            Box::new(writer.lock().unwrap().take().unwrap()) as Box<dyn std::io::Write + Send>,
+        )
+    }));
+    let (code, _, err) = cli_with(&deps, &["mcp", "turn-ends"]);
+    assert_eq!(code, exit::OK, "{err}");
+    let answer: serde_json::Value = serde_json::from_reader(from_cli).unwrap();
+    assert_eq!(answer["continue"], false);
 }

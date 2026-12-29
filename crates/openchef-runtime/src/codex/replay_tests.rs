@@ -64,7 +64,7 @@ pub(super) fn spec() -> SessionSpec {
         deny_rules: Vec::new(),
         ask_rules: Vec::new(),
         web_access: false,
-        own_setup: false,
+        own_setup: None,
         env: Vec::new(),
         approver: Arc::new(Never),
         ask_user: None,

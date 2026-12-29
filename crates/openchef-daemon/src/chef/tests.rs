@@ -137,7 +137,7 @@ impl Kitchen for TestKitchen {
             deny_rules: Vec::new(),
             ask_rules: Vec::new(),
             web_access: false,
-            own_setup: false,
+            own_setup: None,
             env: Vec::new(),
             approver: Arc::new(NoTools),
             ask_user: None,
@@ -571,7 +571,7 @@ async fn a_plain_answer_reaches_the_user() {
         .await;
     r.chef.said(said(42)).await;
     r.until("the second runs", |s| s.state == "thinking").await;
-    r.chef.spoke(7).await;
+    r.chef.spoke(7, "words".into()).await;
     r.until("second turn", |s| s.turns == 2 && s.state == "idle")
         .await;
     assert_eq!(
@@ -615,7 +615,7 @@ async fn a_message_reaches_the_turn_under_way() {
         r.chef.said(said(43, 8, "elsewhere")).await;
         if answers {
             tokio::time::sleep(Duration::from_millis(300)).await;
-            r.chef.spoke(7).await;
+            r.chef.spoke(7, "words".into()).await;
         }
         let turns = if answers { 2 } else { 3 };
         r.until("all turns", |s| s.state == "idle" && s.turns == turns)
@@ -2217,7 +2217,7 @@ pub(crate) async fn service_with(
             deny_rules: Vec::new(),
             ask_rules: Vec::new(),
             web_access: false,
-            own_setup: false,
+            own_setup: None,
             env: Vec::new(),
             approver: Arc::new(NoTools),
             ask_user: None,
@@ -5284,7 +5284,7 @@ async fn a_say_elsewhere_does_not_tell_a_tasks_end() {
         r.fake.push([working("answered"), Turn::completed("")]);
         r.ends("done");
         r.until("the turn runs", |s| s.state == "thinking").await;
-        r.chef.spoke(7).await;
+        r.chef.spoke(7, "words".into()).await;
         r.until("told", |s| s.turns == turns && s.state == "idle")
             .await;
         tokio::time::sleep(Duration::from_millis(300)).await;
@@ -5340,7 +5340,7 @@ async fn a_say_elsewhere_does_not_answer_an_added_message() {
     r.until("the turn runs", |s| s.state == "thinking").await;
     r.chef.said(said(42, 7, "/p", "in red")).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
-    r.chef.spoke(9).await;
+    r.chef.spoke(9, "words".into()).await;
     r.until("asked again", |s| s.turns == 2 && s.state == "idle")
         .await;
     let sent = r.fake.turns();
@@ -5427,5 +5427,132 @@ async fn chef_approves_its_own_tasks_plan_only_while_the_user_is_away() {
     d.hands.away = Some(away_on());
     let away = d.hands.act("approve_plan", approve).await;
     assert!(!away.refused, "{away:?}");
+    d.close().await;
+}
+
+impl Desk {
+    /// The user writes and Chef's turn on it runs for two seconds, as does the next; their last text is empty.
+    async fn chef_works(&self) -> i64 {
+        let folder = self.dir.path().join("here");
+        std::fs::create_dir_all(&folder).unwrap();
+        let dir = folder.display().to_string();
+        let (conv, asked) =
+            send_choosing(self, serde_json::json!({"dir": dir, "text": "go on"})).await;
+        let slow = || {
+            Turn::editing("", |_| {
+                std::thread::sleep(Duration::from_secs(2));
+                Ok(())
+            })
+        };
+        self.rig.fake.push([slow(), slow()]);
+        self.rig.chef.said(asked).await;
+        let works = self.rig.until("works", |s| s.state == "thinking");
+        works.await;
+        conv
+    }
+
+    /// `say` in `conversation`: the answer, and whether it ends the turn.
+    async fn says(&self, conversation: i64, finished: bool) -> (openchef_api::ChefActResult, bool) {
+        let args = serde_json::json!({
+            "conversation": conversation, "text": format!("words {finished}"), "finished": finished
+        });
+        let r = self.hands.act("say", args).await;
+        let ends = r.text.ends_with(openchef_api::TURN_ENDS);
+        (r, ends)
+    }
+}
+
+/// D-156: `say` with `finished` ends the turn, whose note is then what Chef said; a
+/// decision refused after it reaches Chef in a turn of its own.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_last_message_ends_the_turn() {
+    use serde_json::json;
+    let d = Desk::open().await;
+    let conv = d.chef_works().await;
+    assert!(!d.says(conv, false).await.1);
+    assert!(d.says(conv, true).await.1);
+    let late = json!({"task": d.task.id.to_string(), "reason": "it is what they asked"});
+    assert!(d.hands.act("approve_plan", late).await.refused);
+    let s = d.rig.until("the note", |s| s.turns == 1).await;
+    assert_eq!(s.note.as_deref(), Some("words true"));
+    let next = |s: &Status| s.state == "thinking" && s.turns == 1;
+    d.rig.until("woken", next).await;
+    let whys = d.rig.whys.lock().unwrap().concat();
+    assert!(
+        whys.iter()
+            .any(|w| w.starts_with("your call approve_plan went another way")),
+        "{whys:?}"
+    );
+    d.close().await;
+}
+
+/// D-156: the turn goes on while the user's new message or another request waits; the
+/// request decided by the call itself does not hold it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_turn_goes_on_while_something_waits() {
+    use openchef_core::ApprovalKind;
+    use serde_json::json;
+    let d = Desk::open().await;
+    let _conv = d.chef_works().await;
+    // The desk's engine has no tap to Chef: its requests are told here.
+    let tell = |kind: EventKind, a: &openchef_core::Approval| {
+        let mut ev = Event::new(&d.task.id, time::OffsetDateTime::now_utc(), kind);
+        ev.approval = Some(a.clone());
+        ChefTap(d.rig.chef.clone()).publish(ev);
+    };
+    let allow = |id: i64| {
+        let args = json!({"request": id, "reason": "routine", "finished": true});
+        d.hands.act("approve", args)
+    };
+    let (id, _asked) = d.ask(ApprovalKind::Command, true).await;
+    let one = d.s.approval(id).await.unwrap();
+    let other = openchef_core::Approval {
+        id: id + 1000,
+        ..one.clone()
+    };
+    tell(EventKind::ApprovalRequested, &one);
+    tell(EventKind::ApprovalRequested, &other);
+    let first = allow(id).await;
+    assert!(
+        !first.refused && !first.text.ends_with(openchef_api::TURN_ENDS),
+        "{first:?}"
+    );
+    tell(EventKind::ApprovalDecided, &one);
+    tell(EventKind::ApprovalDecided, &other);
+    let (id, _asked) = d.ask(ApprovalKind::Command, true).await;
+    tell(
+        EventKind::ApprovalRequested,
+        &d.s.approval(id).await.unwrap(),
+    );
+    let last = allow(id).await;
+    assert!(last.text.ends_with(openchef_api::TURN_ENDS), "{last:?}");
+    d.close().await;
+}
+
+/// D-156: a message written together with a decision that was refused is not said; Chef
+/// reads why, and its next one goes out.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_is_not_said_after_a_refused_decision() {
+    use serde_json::json;
+    let d = Desk::open().await;
+    let conv = d.chef_works().await;
+    let approve = json!({"task": d.task.id.to_string(), "reason": "it is what they asked"});
+    assert!(d.hands.act("approve_plan", approve).await.refused);
+    let (held, _) = d.says(conv, true).await;
+    assert!(
+        held.refused && held.text.contains("approve_plan: "),
+        "{held:?}"
+    );
+    let (_, messages) = d.s.conversation(conv, 20).await.unwrap();
+    assert!(messages.iter().all(|m| m.text != "words true"));
+    assert!(d.says(conv, true).await.1);
+    // What the user writes meanwhile keeps the turn open.
+    d.rig.chef.said(said(99, conv, "/p", "and one more")).await;
+    let args = json!({"conversation": conv, "text": "last", "finished": true});
+    let r = d.hands.act("say", args).await;
+    assert!(
+        !r.refused && !r.text.ends_with(openchef_api::TURN_ENDS),
+        "{r:?}"
+    );
     d.close().await;
 }

@@ -197,9 +197,13 @@ it lands on the branch the task began on, also when the user has another one ope
 Tell the user with the branch name merge_task returned, never assume main; publish takes \
 the merged task and pushes that branch only, whichever one is open. Work with no task \
 branch (a folder task, the user's own commits) is published with branch: the one the \
-user names, and you name it to them in your answer. After you start a task, tell the user once and end your turn: \
-never ask for its status right away or say it still runs, a digest wakes you when something \
-happens. You also read \
+user names, and you name it to them in your answer. A decision and the message about it are one \
+step: call both together, the decision first (start_task, approve_plan, merge_task or retry, \
+then say with finished: true). When OpenChef refuses the decision, your message is not said \
+and you read why first. finished: true ends your turn, so do everything else before it and \
+write nothing after it; finished: false only when you work on after the message. Never ask \
+for the status of a task you just started or say it still runs, a digest wakes you when \
+something happens. You also read \
 digests of the running tasks: status, step, phase, elapsed time, attempts, the last \
 tool calls, open findings, quota and pending requests; notice stalls, loops and waste \
 early. Your other tools approve or deny a pending permission request marked yours, \
@@ -514,8 +518,8 @@ enum Command {
     Answers(i64, TaskId, oneshot::Sender<bool>),
     /// A call of the turn under way ran: its key and what it did.
     Acted(String, String, oneshot::Sender<()>),
-    /// Chef said something in this conversation.
-    Spoke(i64),
+    /// What decides how the turn under way ends (D-156).
+    Words(Words),
     Status(oneshot::Sender<Status>),
     /// The user stops the turn under way; answered once Chef was told.
     Interrupt(oneshot::Sender<()>),
@@ -524,6 +528,18 @@ enum Command {
     /// New `[chef]` values (`config/reload`, D-071), from Chef's next decision on.
     Configure(Settings, oneshot::Sender<()>),
     Stop(oneshot::Sender<()>),
+}
+
+/// How a turn's calls went, and whether it may end (D-156).
+enum Words {
+    /// Chef said this in this conversation.
+    Spoke(i64, String),
+    /// The turn's call of this tool went another way than asked for: why.
+    MustRead(String, String),
+    /// What Chef may not have read of that yet; asked for once.
+    Unread(oneshot::Sender<Option<String>>),
+    /// Whether the turn may end with the call under way, which decided this request.
+    Ends(Option<i64>, oneshot::Sender<bool>),
 }
 
 /// Opens a session.
@@ -704,6 +720,7 @@ impl Chef {
             stop: CancellationToken::new(),
             speak: None,
             spoke: HashMap::new(),
+            words: actor::LastWords::default(),
             doing: Doing::default(),
             status: Status {
                 state: idle(),
@@ -789,10 +806,44 @@ impl Chef {
         let _sent = self.tx.send(Command::Moved(said)).await;
     }
 
-    /// Records that Chef said something in `conversation`.
-    pub(crate) async fn spoke(&self, conversation: i64) {
+    /// Records that Chef said `text` in `conversation`.
+    pub(crate) async fn spoke(&self, conversation: i64, text: String) {
         // A stopped actor has no turn to count it for.
-        let _sent = self.tx.send(Command::Spoke(conversation)).await;
+        let _sent = self
+            .tx
+            .send(Command::Words(Words::Spoke(conversation, text)))
+            .await;
+    }
+
+    /// The call of `tool` was refused or went another way, `why`: Chef reads it before its
+    /// turn ends (D-156).
+    async fn must_read(&self, tool: String, why: String) {
+        // A stopped actor has no turn.
+        let _sent = self
+            .tx
+            .send(Command::Words(Words::MustRead(tool, why)))
+            .await;
+    }
+
+    /// What Chef may not have read yet of a call that went another way; told once.
+    async fn unread(&self) -> Option<String> {
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(Command::Words(Words::Unread(reply)))
+            .await
+            .ok()?;
+        rx.await.ok().flatten()
+    }
+
+    /// Whether Chef's turn may end with the call under way, which decided the request
+    /// `decided`: nothing else waits for Chef (D-156).
+    async fn ends(&self, decided: Option<i64>) -> bool {
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(Command::Words(Words::Ends(decided, reply)))
+            .await
+            .is_ok()
+            && rx.await.unwrap_or(false)
     }
 
     /// Chef checks before its next turn which agent it should work on (`chef/set`).

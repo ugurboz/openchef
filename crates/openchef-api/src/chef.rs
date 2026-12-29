@@ -186,19 +186,19 @@ pub fn chef_tools() -> Vec<serde_json::Value> {
         tool(
             "approve",
             "Allow a pending permission request (not a question) from the digest.",
-            json!({ "request": { "type": "integer" }, "reason": reason }),
+            json!({ "request": { "type": "integer" }, "finished": finished(), "reason": reason }),
             &["request", "reason"],
         ),
         tool(
             "deny",
             "Deny a pending permission request; the reason goes to the agent.",
-            json!({ "request": { "type": "integer" }, "reason": reason }),
+            json!({ "request": { "type": "integer" }, "finished": finished(), "reason": reason }),
             &["request", "reason"],
         ),
         tool(
             "answer",
             "Answer an agent's question from the digest that is marked yours, for the user: text goes to the agent.",
-            json!({ "request": { "type": "integer" }, "text": { "type": "string" }, "reason": reason }),
+            json!({ "request": { "type": "integer" }, "text": { "type": "string" }, "finished": finished(), "reason": reason }),
             &["request", "text", "reason"],
         ),
         tool(
@@ -285,6 +285,41 @@ pub fn chef_tools() -> Vec<serde_json::Value> {
     tools
 }
 
+/// Ends the daemon's answer to a call after which Chef's turn is over (D-156).
+pub const TURN_ENDS: &str = "your turn ends here";
+
+/// What the hook after Chef's last words answers Claude Code, which hands it the call as
+/// `hook_input`: stop the turn when the daemon's answer ends with [`TURN_ENDS`], else
+/// nothing.
+#[must_use]
+pub fn turn_ends(hook_input: &str) -> String {
+    fn marked(v: &serde_json::Value) -> bool {
+        match v {
+            serde_json::Value::String(s) => s.trim_end().ends_with(TURN_ENDS),
+            serde_json::Value::Array(a) => a.iter().any(marked),
+            serde_json::Value::Object(o) => o.values().any(marked),
+            serde_json::Value::Null | serde_json::Value::Bool(_) | serde_json::Value::Number(_) => {
+                false
+            }
+        }
+    }
+    let call = serde_json::from_str::<serde_json::Value>(hook_input).unwrap_or_default();
+    if marked(&call["tool_response"]) {
+        serde_json::json!({
+            "continue": false,
+            "stopReason": "Turn over: OpenChef has your decision and your message.",
+        })
+        .to_string()
+    } else {
+        "{}".to_owned()
+    }
+}
+
+/// `finished` on the tools a turn may end with (D-156).
+fn finished() -> serde_json::Value {
+    serde_json::json!({ "type": "boolean", "description": "true when nothing is left to do after this call: your turn ends with it. false when you work on afterwards." })
+}
+
 /// A tool's MCP spec.
 fn tool(
     name: &str,
@@ -359,8 +394,8 @@ fn office_tools() -> Vec<serde_json::Value> {
         tool(
             "say",
             "Say something to the user in a conversation: answers, a plan you present, a result. `about` links the task it concerns; present a plan with it before you approve it. `name` names the conversation, as a chat title: 2-6 words in the user's language, given in your first answer and again only when the work clearly changes. `answers`: when the text ends with one question that has short answers (yes/no, a choice of approaches), give them (at most 4, each at most 40 characters, in the user's language); the user clicks one or types their own.",
-            json!({ "conversation": { "type": "integer" }, "text": { "type": "string", "description": "In the language of the user's newest message." }, "about": { "type": "string" }, "name": { "type": "string" }, "answers": { "type": "array", "items": { "type": "string" }, "maxItems": 4 } }),
-            &["conversation", "text"],
+            json!({ "conversation": { "type": "integer" }, "text": { "type": "string", "description": "In the language of the user's newest message." }, "about": { "type": "string" }, "name": { "type": "string" }, "answers": { "type": "array", "items": { "type": "string" }, "maxItems": 4 }, "finished": finished() }),
+            &["conversation", "text", "finished"],
         ),
         tool(
             "start_task",
@@ -449,4 +484,49 @@ fn office_tools() -> Vec<serde_json::Value> {
             &["task", "reason"],
         ),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, reason = "tests")]
+
+    use serde_json::json;
+
+    use super::{TURN_ENDS, chef_tools, turn_ends};
+
+    /// D-156: only the daemon's answer ends the turn, never what Chef or a broken call says.
+    #[test]
+    fn the_hook_stops_only_on_the_daemons_word() {
+        let said = format!("said (message 4); {TURN_ENDS}");
+        let stops = |call: serde_json::Value| {
+            let v: serde_json::Value = serde_json::from_str(&turn_ends(&call.to_string())).unwrap();
+            v["continue"] == json!(false)
+        };
+        assert!(stops(
+            json!({"tool_response": [{"type": "text", "text": said}]})
+        ));
+        assert!(stops(json!({"tool_response": said})));
+        assert!(!stops(
+            json!({"tool_response": format!("{said} was asked")})
+        ));
+        assert!(!stops(
+            json!({"tool_input": {"text": said}, "tool_response": "said (message 4)"})
+        ));
+        assert_eq!(turn_ends("no json"), "{}");
+    }
+
+    /// D-156: the tools a turn may end with say so, and `say` always does.
+    #[test]
+    fn chefs_last_words_can_be_marked() {
+        let tools = chef_tools();
+        let marked: Vec<&str> = tools
+            .iter()
+            .filter(|t| t["inputSchema"]["properties"]["finished"]["type"] == "boolean")
+            .map(|t| t["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(marked, ["approve", "deny", "answer", "say"]);
+        let say = tools.iter().find(|t| t["name"] == "say").unwrap();
+        let required = say["inputSchema"]["required"].as_array().unwrap();
+        assert!(required.contains(&json!("finished")));
+    }
 }

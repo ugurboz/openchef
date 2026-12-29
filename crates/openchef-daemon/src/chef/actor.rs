@@ -115,11 +115,32 @@ impl Drop for MoveQuestion {
     }
 }
 
+/// How the turn under way ends (D-156).
+#[derive(Default)]
+pub(super) struct LastWords {
+    /// What Chef said last.
+    said: Option<String>,
+    /// The tool of a call that was refused or went another way, and why: Chef may not
+    /// have read it.
+    unread: Option<(String, String)>,
+    /// The CLI was told to end the turn.
+    over: bool,
+}
+
 /// The agent Chef should be on instead of its session's.
 struct Wanted {
     home: Agent,
     to: Agent,
     why: String,
+}
+
+/// A request that waits for a decision.
+pub(super) struct Waits {
+    task: String,
+    agent: String,
+    until: time::OffsetDateTime,
+    /// Chef decides it.
+    chef: bool,
 }
 
 /// The heartbeat's trigger: it has its own clock.
@@ -198,9 +219,9 @@ pub(super) struct Actor {
     pub(super) question: Option<MoveQuestion>,
     /// The way back to this actor for what it waits for elsewhere.
     pub(super) me: mpsc::WeakSender<Command>,
-    /// Requests waiting for a decision: their task, agent and expiry. An attempt whose
+    /// Requests waiting for a decision. An attempt whose
     /// agent waits for one is not stalled (#206).
-    pub(super) deciding: BTreeMap<i64, (String, String, time::OffsetDateTime)>,
+    pub(super) deciding: BTreeMap<i64, Waits>,
     /// Attempts already reported as stalled; cleared when they speak again.
     pub(super) stalled: BTreeSet<i64>,
     /// The user's open requests, told in the conversation (#172).
@@ -230,6 +251,7 @@ pub(super) struct Actor {
     pub(super) doing: Doing,
     /// When Chef last spoke in each conversation since its last turn that answered.
     pub(super) spoke: HashMap<i64, Instant>,
+    pub(super) words: LastWords,
     pub(super) status: Status,
 }
 
@@ -279,11 +301,7 @@ impl Actor {
                         let _held = reply.send(());
                     }
                     Some(Command::Moved(said)) => self.goes_on_in(said),
-                    Some(Command::Spoke(conversation)) if self.busy => {
-                        let _before = self.spoke.insert(conversation, Instant::now());
-                    }
-                    // Outside a turn there is nothing it could answer.
-                    Some(Command::Spoke(_)) => {}
+                    Some(Command::Words(words)) => self.heard_words(words),
                     Some(Command::Nominate(agent, reason)) => {
                         self.status.successor = Some((agent, reason));
                     }
@@ -312,6 +330,11 @@ impl Actor {
                             // next turn's note would only say so again.
                             if key.starts_with("say ") {
                                 self.untold.retain(|t| !key.contains(t.as_str()));
+                            }
+                            // Asked again, and this time it went through.
+                            let tool = key.split(' ').next();
+                            if self.words.unread.as_ref().map(|(t, _)| t.as_str()) == tool {
+                                self.words.unread = None;
                             }
                             self.acted.insert(key, done);
                         }
@@ -345,6 +368,58 @@ impl Actor {
                 self.begin(done_tx.clone());
             }
         }
+    }
+
+    fn heard_words(&mut self, words: Words) {
+        match words {
+            Words::Spoke(conversation, text) if self.busy => {
+                let _before = self.spoke.insert(conversation, Instant::now());
+                self.words.said = Some(text);
+            }
+            // Outside a turn there is nothing it could answer.
+            Words::Spoke(..) => {}
+            Words::MustRead(tool, why) => self.must_read(tool, why),
+            Words::Unread(reply) => {
+                let what = self.words.unread.take();
+                // The caller may have gone; it was told either way.
+                let _sent = reply.send(what.map(|(tool, why)| format!("{tool}: {why}")));
+            }
+            Words::Ends(decided, reply) => {
+                // The caller may have gone; the turn then goes on by itself.
+                let _sent = reply.send(self.turn_ends(decided));
+            }
+        }
+    }
+
+    /// A call of this turn was refused or went another way than asked for.
+    fn must_read(&mut self, tool: String, why: String) {
+        if !self.busy {
+            return;
+        }
+        if self.words.over {
+            // The user was told before it ran, and this turn reads nothing more.
+            self.want(format!(
+                "your call {tool} went another way after your last message ({}): tell the user \
+                 what is true",
+                one_line(&why)
+            ));
+        } else {
+            self.words.unread = Some((tool, why));
+        }
+    }
+
+    /// Whether the turn may end with the call under way, which decided the request
+    /// `decided`: not while the user wrote something, another request waits for Chef or it
+    /// has a refusal to read.
+    fn turn_ends(&mut self, decided: Option<i64>) -> bool {
+        let here = self.conversation();
+        let wrote = self.said.iter().any(|m| Some(m.conversation) == here);
+        let asked = |(id, w): (&i64, &Waits)| w.chef && Some(*id) != decided;
+        let ends =
+            self.busy && !wrote && self.words.unread.is_none() && !self.deciding.iter().any(asked);
+        // Only Claude has the hook; elsewhere Chef reads on and sees what comes back.
+        self.words.over |= ends && self.agent.as_ref().is_some_and(|a| a.runtime == "claude");
+        ends
     }
 
     /// `set_project` moved the work. The moving turn's session stays confined to the old
@@ -422,6 +497,16 @@ impl Actor {
         self.want(format!("task {task} {status}"));
     }
 
+    /// Keeps which tasks are under way.
+    fn under_way(&mut self, ev: &Event) {
+        if ends(ev) {
+            self.forget_attempts(ev.task.as_str());
+            self.working.remove(ev.task.as_str());
+        } else {
+            self.working.insert(ev.task.to_string());
+        }
+    }
+
     pub(super) fn event(&mut self, ev: &Event) {
         let place = format!(
             "task {} step {}",
@@ -429,12 +514,7 @@ impl Actor {
             ev.step.map_or_else(|| "?".to_owned(), |s| s.to_string())
         );
         if ev.kind == EventKind::TaskStatus {
-            if ends(ev) {
-                self.forget_attempts(&ev.task.to_string());
-                self.working.remove(ev.task.as_str());
-            } else {
-                self.working.insert(ev.task.to_string());
-            }
+            self.under_way(ev);
         }
         match ev.kind {
             EventKind::AttemptStarted => {
@@ -471,7 +551,12 @@ impl Actor {
             EventKind::ApprovalRequested => {
                 if let Some(a) = ev.approval.as_ref() {
                     self.user_waits.requested(a, Instant::now());
-                    let waits = (a.on(), a.agent.clone(), a.expires_at);
+                    let waits = Waits {
+                        task: a.on(),
+                        agent: a.agent.clone(),
+                        until: a.expires_at,
+                        chef: a.chef,
+                    };
                     self.deciding.insert(a.id, waits);
                 }
                 if let Some(a) = ev.approval.as_ref().filter(|a| a.chef) {
@@ -618,14 +703,14 @@ impl Actor {
         }
         // An expired request settles by itself, even if its event was lost.
         let wall = time::OffsetDateTime::now_utc();
-        self.deciding.retain(|_, (_, _, until)| *until > wall);
+        self.deciding.retain(|_, w| w.until > wall);
         let mut stalls = Vec::new();
         for (a, (task, place, agent)) in &self.attempts {
             let silent = heard.get(a).map_or(Duration::ZERO, |t| now - *t);
             let waiting = self
                 .deciding
                 .values()
-                .any(|(t, g, _)| t == task && g == agent);
+                .any(|w| w.task == *task && w.agent == *agent);
             if silent >= self.settings.stall_after && !waiting {
                 if !self.stalled.contains(a) {
                     stalls.push((
@@ -711,6 +796,7 @@ impl Actor {
         };
         let brief = self.brief(&said, !matches!(session, Session::Open(_)));
         self.busy = true;
+        self.words = LastWords::default();
         self.kitchen.turn_begins();
         self.in_flight.clone_from(&said);
         self.telling = std::mem::take(&mut self.untold);
@@ -1348,7 +1434,9 @@ impl Actor {
                 } else {
                     self.tell_answer(&delivered, &note);
                     self.tell_outcome(telling, &done.homes);
-                    self.status.note = Some(note);
+                    // A turn that ended with a message has no text of its own.
+                    let said = self.words.said.take().filter(|_| note.is_empty());
+                    self.status.note = Some(said.unwrap_or(note));
                 }
                 self.wait_until = None;
                 self.told_waiting = false;

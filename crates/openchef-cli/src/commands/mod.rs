@@ -185,6 +185,9 @@ pub(crate) fn dispatch(
         Some(Command::Mcp {
             command: McpCommand::Chef,
         }) => mcp::chef(deps, &paths()?),
+        Some(Command::Mcp {
+            command: McpCommand::TurnEnds,
+        }) => mcp::turn_ends(deps),
         Some(Command::Pending(words)) => {
             let name = words.first().map_or("", String::as_str);
             // `openchef "add rate limiting"`: the TUI with the request ready to submit.
