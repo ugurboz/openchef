@@ -816,7 +816,7 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   `done` after its last step.
 
 ## D-038 — Review loop: another provider, located findings, bounded fix rounds
-*2026-11-28 · R5.2*
+*2026-11-28 · R5.2 · amended by D-161*
 
 - **Context:** after a pipeline step passes verification, a reviewer reads its diff and
   the implementer fixes what it finds (§7.5 phase 4). Go stopped before M5; nothing to
@@ -3765,3 +3765,20 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   them. Each use is asked for as before.
 - **Consequences:** the first use in a conversation takes some seconds longer. In the trial a
   short talk took 36,000 instead of 52,000 tokens per step, and Chef loaded them by itself.
+
+## D-161 — A plain step of audited work is read by the audit alone
+*2026-12-29 · maintainer*
+
+- **Context:** a pipeline step was reviewed by another agent, and the audit read the whole
+  change again. In the last big trial checking cost more tokens than writing the code.
+- **Options:** (a) no critique of the plan below `critical`; (b) no review of `normal` and
+  `low` steps in work that gets an audit; (c) no step reviews at all in such work.
+- **Challenge:** counted over 13 trials with 86 reviewed steps. (a) would have lost three
+  real defects in the last trial alone, found before any code was written. (c) would have
+  lost 7 blockers and 8 majors in 24 `high` steps. For (b), 13 reviews had found no blocker
+  and one major, for 476,000 tokens.
+- **Decision:** (b), when the plan or the task makes the audit `high` or `critical`. The
+  audit hears that not every step was reviewed and reads the change with that in mind. Work
+  without such an audit keeps the review of its `normal` steps.
+- **Consequences:** a defect in a plain step is found at the end, not before the next step
+  builds on it. When nobody can audit, nobody but Chef has read that step; Chef is told so.

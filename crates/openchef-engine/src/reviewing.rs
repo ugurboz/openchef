@@ -118,6 +118,9 @@ impl Run<'_> {
         let mut level = Level::new(self.steps[i].importance.at_least(self.task.importance));
         self.lower_for(&mut level, index, &agent.pool);
         let earlier = self.earlier_review(index).await?;
+        if earlier.last_round == 0 && self.left_to_the_audit(i) {
+            return self.commit(i, a, agent).await;
+        }
         progress.fixed(&earlier.fixed);
         let mut open = earlier.open;
         // Rebutted findings by round, for the arbiter; and what the arbiter must not share

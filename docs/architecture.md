@@ -612,7 +612,9 @@ above the table.
 4. **Implement → verify → review → fix**, per step:
    1. The implementer works in the step's worktree (§7.2 retries apply).
    2. OpenChef runs verification; failures go back to the implementer (§7.2).
-   3. A reviewer from a different provider reads the step's diff in `plan` mode.
+   3. A reviewer from a different provider reads the step's diff in `plan` mode. A `low`
+      or `normal` step of work whose audit is `high` or `critical` is left to that audit
+      (D-161).
    4. Blockers/majors open a fix turn in the implementer's session. The implementer may
       fix or **rebut** a finding with evidence. A rebuttal goes to an arbiter on a third
       pool if one is available; without one the finding is marked `disputed`, recorded
