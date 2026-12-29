@@ -204,7 +204,10 @@ impl Actor {
             return self.send_prompt(turn, generation, &after_refusal(&reason));
         }
         if let Some(kind) = stop_failure(&result.stop_reason, stop) {
-            let mut f = Failure::new(kind, format!("{name} stopped: {}", result.stop_reason));
+            let mut f = Failure::new(
+                kind,
+                format!("{name} ended the turn: {}", result.stop_reason),
+            );
             f.usage = t.usage;
             return self.end_turn(EventBody::TurnFailed(f));
         }
