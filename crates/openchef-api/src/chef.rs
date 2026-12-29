@@ -268,6 +268,12 @@ pub fn chef_tools() -> Vec<serde_json::Value> {
             &["task", "step", "reason"],
         ),
         tool(
+            "use_connectors",
+            "Load the user's own connectors (their MCP servers: mail, calendar, documents, issue trackers, databases, hosting and what else they linked) into your session. They are not there at the start. Call it once as soon as the work may need one, or when you would say that you have no access to something: your turn ends, and the next one starts by itself with them; ToolSearch then finds their tools.",
+            json!({ "reason": reason }),
+            &["reason"],
+        ),
+        tool(
             "notify_user",
             "Tell the user something that needs them, as a desktop notification.",
             json!({ "text": { "type": "string" } }),

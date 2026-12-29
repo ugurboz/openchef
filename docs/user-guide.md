@@ -26,8 +26,9 @@ few minutes it does itself, like Claude Code: it edits your folder directly, ask
 runs a command, and takes its last change back when you say so. On Claude it also has what
 your own Claude Code has: your connectors (Gmail, Notion, Vercel …), your skills and the
 project's, the web, and Claude's own subagents for a quick look in several places at once;
-it asks before it uses a connector, and "don't ask again" remembers your answer. Anything bigger is a task with its own worktree and OpenChef's checks. A change like this
-one becomes a single-step task, which OpenChef checks; a larger one, or one you ask to see
+it loads your connectors only when the work needs one, asks before it uses one, and "don't
+ask again" remembers your answer. Anything bigger is a task with its own worktree and
+OpenChef's checks. A change like this one becomes a single-step task, which OpenChef checks; a larger one, or one you ask to see
 first, gets a plan (step 2). Chef says what it started and why:
 
 ```text

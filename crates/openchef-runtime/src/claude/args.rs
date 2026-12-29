@@ -230,6 +230,9 @@ pub(crate) fn build_args(spec: &SessionSpec, launch: &Launch<'_>) -> Vec<String>
         ]
     };
     args.extend(setup.iter().map(|s| (*s).to_owned()));
+    if spec.own_setup.as_ref().is_some_and(|o| !o.connectors) {
+        args.push("--strict-mcp-config".to_owned());
+    }
     let rules = launch.rules.map(|file| {
         format!(
             "This project keeps its rules for agents in {file}. Read it, and the files \
@@ -439,7 +442,10 @@ pub(crate) mod tests {
     #[test]
     fn the_users_own_setup_keeps_the_gate() {
         let s = SessionSpec {
-            own_setup: Some(crate::OwnSetup::default()),
+            own_setup: Some(crate::OwnSetup {
+                connectors: true,
+                after: None,
+            }),
             ask_rules: vec!["Bash".into()],
             ..spec()
         };
@@ -481,7 +487,15 @@ pub(crate) mod tests {
         let read =
             |s: &SessionSpec| -> Value { serde_json::from_str(&settings_json(s, false)).unwrap() };
         assert_eq!(read(&s).get("hooks"), None);
+        // D-160: without the connectors only OpenChef's server is there.
+        let strict = |s: &SessionSpec| {
+            build_args(s, &Launch::default())
+                .iter()
+                .any(|a| a == "--strict-mcp-config")
+        };
+        assert!(strict(&s));
         s.own_setup = Some(crate::OwnSetup {
+            connectors: true,
             after: Some(crate::ToolHook {
                 tools: vec!["mcp__a__say".into(), "mcp__a__deny".into()],
                 command: "/bin/open chef".into(),
@@ -495,6 +509,7 @@ pub(crate) mod tests {
                 "args": ["mcp", "turn-ends"], "timeout": 10
             }] }])
         );
+        assert!(!strict(&s));
     }
 
     /// A project's rules for agents reach every session: `CLAUDE.md` first, as Claude

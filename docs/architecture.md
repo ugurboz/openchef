@@ -273,11 +273,11 @@ Rules every adapter must follow:
   files always reach the host) with an explicit `--tools` allowlist and
   `--strict-mcp-config`. Web tools are off unless the agent enables them. OpenChef's MCP
   server exposes only `ask_user`. Chef's own session (`own_setup`, D-133) loads the user's
-  settings, connectors, skills and web tools instead (`--setting-sources user`, `--tools
+  settings, skills and web tools instead (`--setting-sources user`, `--tools
   default`), never a repository's; ask rules on commands, edits, web tools and `mcp__*`
-  bring each use to the approver. Its first turn does not wait for the user's connectors
-  (`CLAUDE_CODE_MCP_STARTUP_WAIT_MS=0`; else up to 30 s, because OpenChef passes a server of
-  its own): they connect meanwhile and Claude waits for the one it needs. The user's skills
+  bring each use to the approver. The user's connectors come when Chef calls `use_connectors`
+  (D-160): the session goes on in a new process without `--strict-mcp-config`, whose first
+  turn waits up to 15 s for them (`CLAUDE_CODE_MCP_STARTUP_WAIT_MS`). The user's skills
   are listed with the first words of their descriptions
   (`SLASH_COMMAND_TOOL_CHAR_BUDGET=14000`, D-158). A `PostToolUse` hook (`openchef mcp
   turn-ends`) ends the turn after Chef's last message when the daemon's answer to that call

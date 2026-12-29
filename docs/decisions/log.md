@@ -3749,3 +3749,19 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
 - **Decision:** (b). `/council` and a request in words work as before.
 - **Consequences:** a wrong approach to important work is caught by the plan's approval, the
   reviews and the audit, not by a second plan.
+
+## D-160 — The user's connectors load when the work needs one
+*2026-12-29 · maintainer*
+
+- **Context:** Chef on Claude has the user's connectors (D-133). With many of them, their
+  names and instructions added 15,000 tokens to its session during the first turns, and every
+  later step read them again, though most work needs none.
+- **Options:** (a) as it was; (b) off, with a setting; (c) Chef loads them itself.
+- **Challenge:** (b) takes an ability away from whoever does not know the setting. With (c)
+  Chef could say that it has no access instead of loading them.
+- **Decision:** (c): `use_connectors` ends the turn, the same session goes on in a new process
+  with them, and the next turn starts by itself. The role and the tool say what they bring,
+  and that Chef calls it before it says that something is missing. The conversation keeps
+  them. Each use is asked for as before.
+- **Consequences:** the first use in a conversation takes some seconds longer. In the trial a
+  short talk took 36,000 instead of 52,000 tokens per step, and Chef loaded them by itself.

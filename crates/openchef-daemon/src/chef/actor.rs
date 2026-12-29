@@ -243,6 +243,10 @@ pub(super) struct Actor {
     /// The conversations the open session already knows; another one is briefed with
     /// where it left off (D-089).
     pub(super) briefed: BTreeSet<i64>,
+    /// The conversations whose sessions have the user's connectors (D-160).
+    pub(super) connected: BTreeSet<i64>,
+    /// The open session goes on in a new process, with them, at the next turn.
+    pub(super) reopen: bool,
     /// Stops the turn under way (the daemon stopping).
     pub(super) stop: CancellationToken,
     /// Reaches the turn under way.
@@ -301,6 +305,10 @@ impl Actor {
                         let _held = reply.send(());
                     }
                     Some(Command::Moved(said)) => self.goes_on_in(said),
+                    Some(Command::Connect(reply)) => {
+                        // The caller may have gone; they load either way.
+                        let _sent = reply.send(self.connect());
+                    }
                     Some(Command::Words(words)) => self.heard_words(words),
                     Some(Command::Nominate(agent, reason)) => {
                         self.status.successor = Some((agent, reason));
@@ -324,20 +332,7 @@ impl Actor {
                         let _sent = reply.send(asked && !ended);
                     }
                     Some(Command::Acted(key, done, reply)) => {
-                        // Only a turn's calls can be repeated by its retry.
-                        if self.busy {
-                            // A task that ended while this turn ran is told now; the
-                            // next turn's note would only say so again.
-                            if key.starts_with("say ") {
-                                self.untold.retain(|t| !key.contains(t.as_str()));
-                            }
-                            // Asked again, and this time it went through.
-                            let tool = key.split(' ').next();
-                            if self.words.unread.as_ref().map(|(t, _)| t.as_str()) == tool {
-                                self.words.unread = None;
-                            }
-                            self.acted.insert(key, done);
-                        }
+                        self.has_acted(key, done);
                         // The caller may have gone; the call is recorded either way.
                         let _held = reply.send(());
                     }
@@ -368,6 +363,45 @@ impl Actor {
                 self.begin(done_tx.clone());
             }
         }
+    }
+
+    /// A call of the turn under way went through; only its retry can repeat it.
+    fn has_acted(&mut self, key: String, done: String) {
+        if !self.busy {
+            return;
+        }
+        // A task that ended while this turn ran is told now; the next turn's note would
+        // only say so again.
+        if key.starts_with("say ") {
+            self.untold.retain(|t| !key.contains(t.as_str()));
+        }
+        // Asked again, and this time it went through.
+        let tool = key.split(' ').next();
+        if self.words.unread.as_ref().map(|(t, _)| t.as_str()) == tool {
+            self.words.unread = None;
+        }
+        self.acted.insert(key, done);
+    }
+
+    /// Chef needs the user's connectors: its session goes on with them at the next turn,
+    /// which starts by itself. The conversation keeps them.
+    fn connect(&mut self) -> Connectors {
+        let claude = self.agent.as_ref().is_some_and(|a| a.runtime == "claude");
+        let (true, true, Some(c)) = (claude, self.busy, self.conversation()) else {
+            return Connectors::None;
+        };
+        if !self.connected.insert(c) {
+            return if self.reopen {
+                Connectors::Loading
+            } else {
+                Connectors::Loaded
+            };
+        }
+        self.reopen = true;
+        self.want(format!(
+            "the user's connectors are loaded in conversation {c}: go on with what you needed them for"
+        ));
+        Connectors::Loading
     }
 
     fn heard_words(&mut self, words: Words) {
@@ -779,7 +813,7 @@ impl Actor {
                     self.switch(agent);
                     Session::Move(s, before, open)
                 }
-                None => Session::Open(s),
+                None => self.go_on(s),
             },
             (None, None) => match self.on_the_ladder().and_then(|a| self.opener(a)) {
                 Ok((agent, open)) => {
@@ -1253,15 +1287,43 @@ impl Actor {
     /// Chef works on `agent` from this turn on; the router keeps its pool's reserve.
     pub(super) fn switch(&mut self, agent: Agent) {
         self.question = None;
+        // Its session opens with what the conversation has.
+        self.reopen = false;
         self.kitchen.chef_pool(Some(agent.pool.clone()));
         self.agent = Some(agent);
         self.status.agent.clone_from(&self.agent);
     }
 
     /// The future that opens a session for `agent`.
-    pub(super) fn opener(&self, agent: Agent) -> Result<(Agent, Opening), String> {
+    /// The open session for the next turn, in a new process when its settings changed.
+    fn go_on(&mut self, session: Box<dyn DynSession>) -> Session {
+        if !std::mem::take(&mut self.reopen) {
+            return Session::Open(session);
+        }
+        let parts = self.agent.clone().and_then(|agent| {
+            let runtime = self.runtimes.get(&agent.runtime).cloned()?;
+            let spec = self.session_spec(&agent).ok()?;
+            Some((runtime, spec, self.opener(agent).ok()?.1))
+        });
+        // Without them the talk goes on as it was.
+        let Some((runtime, spec, open)) = parts else {
+            return Session::Open(session);
+        };
+        let id = session.session_ref().clone();
+        let resume: Opening =
+            Box::pin(async move { runtime.resume(id, spec).await.map_err(|e| e.to_string()) });
+        Session::Again(session, resume, open)
+    }
+
+    fn session_spec(&self, agent: &Agent) -> Result<SessionSpec, String> {
         let dir = self.acting.as_ref().map(|a| a.folder.as_path());
-        let spec = self.kitchen.spec(&agent, dir)?;
+        let here = self.conversation();
+        let connectors = here.is_some_and(|c| self.connected.contains(&c));
+        self.kitchen.spec(agent, dir, connectors)
+    }
+
+    pub(super) fn opener(&self, agent: Agent) -> Result<(Agent, Opening), String> {
+        let spec = self.session_spec(&agent)?;
         let runtime = self
             .runtimes
             .get(&agent.runtime)
