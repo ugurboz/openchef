@@ -200,15 +200,8 @@ impl Kitchen for DaemonKitchen {
                         let asked = s.open_question(&id).await.unwrap_or_default();
                         add_question(&mut view, asked.as_ref());
                         // Only a task that just ended: its answer is news once.
-                        if ended.iter().any(|e| e == id.as_str())
-                            && let Ok(r) = s.report(&id).await
-                        {
-                            add_plan(&mut view, &d);
-                            add_answers(&mut view, &r, DIGEST_ANSWER);
-                            // A session opened since does not know their language (#600).
-                            if let Some(words) = user_wrote(s, d.task.conversation).await {
-                                view["user_wrote"] = serde_json::json!(words);
-                            }
+                        if ended.iter().any(|e| e == id.as_str()) {
+                            add_outcome(&mut view, s, &d).await;
                         }
                         tasks.push(view);
                     }
@@ -408,16 +401,38 @@ const MEMORY_CHARS: usize = 400;
 /// How many of the project's latest tasks it reads.
 const MEMORY_TASKS: usize = 10;
 
-/// The start of the user's newest message in `conversation`.
+/// Adds how the task `d`, which just ended, went, and the user's own words.
+async fn add_outcome(
+    view: &mut serde_json::Value,
+    s: &openchef_engine::service::Service,
+    d: &openchef_engine::service::Detail,
+) {
+    let Ok(r) = s.report(&d.task.id).await else {
+        return;
+    };
+    add_plan(view, d);
+    add_answers(view, &r, DIGEST_ANSWER);
+    // A session opened since does not know their language (#600).
+    if let Some(words) = user_wrote(s, d.task.conversation, d.task.created_at).await {
+        view["user_wrote"] = serde_json::json!(words);
+    }
+}
+
+/// The start of the user's newest message in `conversation` that Chef was given: it spoke
+/// there since, or the message is older than its task, which `began` then. A newer one
+/// reaches it whole, and cut short here first it reads as a broken message.
 pub(super) async fn user_wrote(
     s: &openchef_engine::service::Service,
     conversation: Option<i64>,
+    began: time::OffsetDateTime,
 ) -> Option<String> {
     let (_, messages) = s.conversation(conversation?, USER_WITHIN).await.ok()?;
-    let last = messages
-        .iter()
-        .rev()
-        .find(|m| m.role == openchef_store::Role::User)?;
+    let mut answered = false;
+    let last = messages.iter().rev().find(|m| {
+        let theirs = m.role == openchef_store::Role::User;
+        answered |= !theirs;
+        theirs && (answered || m.at <= began)
+    })?;
     Some(short(&one_line(&last.text), 120))
 }
 
@@ -428,8 +443,9 @@ pub(super) async fn left_off(s: &openchef_engine::service::Service, id: i64) -> 
         return String::new();
     };
     let folder = conv.folder.to_string_lossy();
-    let mut out =
-        format!("Where conversation {id} ({folder}) left off, before this turn (oldest first):\n");
+    let mut out = format!(
+        "Where conversation {id} ({folder}) left off, before this turn (oldest first, long messages cut; a new one from the user also reaches you whole):\n"
+    );
     for m in &messages {
         use std::fmt::Write as _;
         // Writing to a String cannot fail.

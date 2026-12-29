@@ -5052,14 +5052,42 @@ async fn the_users_words_are_found_behind_chefs_own() {
     let d = Desk::open().await;
     let said = d.s.user_said(&d.task.repo_root, None, "bunu bitir").await;
     let id = said.unwrap().0.id;
+    let long_ago = time::OffsetDateTime::UNIX_EPOCH;
     for n in 0..40 {
         d.s.chef_said(id, &format!("step {n} is done"), Vec::new())
             .await
             .unwrap();
     }
     assert_eq!(
-        super::user_wrote(&d.s, Some(id)).await.as_deref(),
+        super::user_wrote(&d.s, Some(id), long_ago).await.as_deref(),
         Some("bunu bitir")
+    );
+    d.rig.chef.stop().await;
+}
+
+/// Seen live: a message written while a digest was made stood in it cut short, before Chef
+/// was given it whole, and Chef asked the user to write it again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_digest_does_not_quote_a_message_chef_was_not_given() {
+    let d = Desk::open().await;
+    let root = &d.task.repo_root;
+    let said = d.s.user_said(root, None, "bunu bitir").await;
+    let id = said.unwrap().0.id;
+    let began = time::OffsetDateTime::now_utc();
+    let new = "x".repeat(300);
+    d.s.user_said(root, Some(id), &new).await.unwrap();
+    let words = super::user_wrote(&d.s, Some(id), began).await;
+    assert_eq!(
+        words.as_deref(),
+        Some("bunu bitir"),
+        "what the task is from"
+    );
+
+    d.s.chef_said(id, "tamam", Vec::new()).await.unwrap();
+    let words = super::user_wrote(&d.s, Some(id), began).await;
+    assert!(
+        words.is_some_and(|w| w.starts_with("xxx")),
+        "answered: seen"
     );
     d.rig.chef.stop().await;
 }
