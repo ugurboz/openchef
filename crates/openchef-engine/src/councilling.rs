@@ -152,7 +152,8 @@ impl Run<'_> {
     }
 
     /// The critique rounds: each critic reviews, then the planner revises, until the
-    /// plan is clean, a revision fails or the rounds are used up.
+    /// plan is clean, a revision fails or the rounds are used up. The last round is left
+    /// out when the revision answers all that was found (D-165).
     async fn council_rounds(
         &mut self,
         planner_attempt: &Attempt,
@@ -191,7 +192,16 @@ impl Run<'_> {
                 self.council_finished("findings", &msg);
                 return Ok(());
             };
+            let answered = council::answered(&blocking, plan, &revised);
             *plan = revised;
+            if round + 1 == rounds && answered {
+                let ids = blocking.into_iter().map(|(_, f)| (f.id, None)).collect();
+                self.store()
+                    .settle_findings(&self.task.id, 0, round, ids, "fixed")
+                    .await?;
+                self.council_finished("locked", &format!("round {round}, then revised"));
+                return Ok(());
+            }
         }
         Ok(())
     }

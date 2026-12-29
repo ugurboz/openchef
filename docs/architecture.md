@@ -605,7 +605,8 @@ above the table.
 2. **Plan council** (when the table asks for it). Critics read the plan and the
    repository in `plan` mode and return findings. No blockers or majors → the plan is
    locked. Otherwise the planner revises it with the findings (same session) and the
-   critics see the revision. When the round limit is hit, remaining findings are shown
+   critics see the revision, except in the last round when they found no blocker and the
+   planner changed every step they named (D-165). When the round limit is hit, remaining findings are shown
    next to the plan at approval; nothing is decided silently.
 3. **Approve.** The plan is shown in the TUI/CLI with each step's importance, agent,
    effort, debate depth, the reason, and open council findings. The user can approve,
