@@ -178,6 +178,12 @@ step, review or council plan and is never Chef, and what runs on it finishes. Ch
 another CLI before its next turn. A task you pinned to that CLI waits for you. It stays off
 until you turn it on again (`[clis] off` in `config.toml`).
 
+When Chef should change its model while it has work in hand, because you chose another one
+or its quota runs low, it asks you first: the new model has to read the work again, which
+costs quota. **Move now** moves it with its next step; **When the work is done**, or no
+answer, leaves it where it is until then. Only a quota that is used up, or a CLI you turn
+off, moves it without asking.
+
 #### Steps side by side
 
 Steps run one after another unless you choose team mode: `ctrl+t`, or `/mode team`. New
