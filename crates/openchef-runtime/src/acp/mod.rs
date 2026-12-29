@@ -151,11 +151,13 @@ impl Cli {
         }
     }
 
-    /// The failure for an answer that says the account cannot be used yet, if `text`
-    /// is one: agy's account needs a check (auth), Cursor's plan lacks the model.
+    /// The failure for an answer that says the CLI cannot work, if `text` is one: agy's
+    /// account needs a check (auth) or its session has no model, Cursor's plan lacks it.
     pub(crate) fn account_problem(&self, text: &str) -> Option<(FailureKind, String)> {
         match self {
-            Self::Agy(_) => agy::account_problem(text).map(|m| (FailureKind::Auth, m)),
+            Self::Agy(_) => agy::account_problem(text)
+                .map(|m| (FailureKind::Auth, m))
+                .or_else(|| agy::session_problem(text).map(|m| (FailureKind::Crashed, m))),
             Self::CursorDated(_) => {
                 cursor::cli::account_problem(text).map(|m| (FailureKind::NotInPlan, m))
             }

@@ -156,6 +156,15 @@ pub(crate) fn account_problem(answer: &str) -> Option<String> {
         })
 }
 
+/// Whether a turn's whole answer is agy's note that it could not start a model (seen
+/// live: a session opened without a model list). agy ends such a turn normally, but every
+/// prompt of the session ends so; a new session works.
+pub(crate) fn session_problem(answer: &str) -> Option<String> {
+    let note = answer.trim().strip_prefix('⚠')?.trim();
+    (note.starts_with("failed to construct executor") && !note.contains('\n'))
+        .then(|| format!("agy: {note}"))
+}
+
 /// agy's `--cli_dir_name` for a session. A confined session gets a directory of its
 /// own: its settings differ, and agy reads them from there.
 fn cli_dir_name(options: &AgyOptions, confined: bool) -> String {
@@ -257,8 +266,8 @@ mod tests {
     use std::path::Path;
 
     use super::{
-        AgyOptions, AgyRuntime, NAME, account_problem, refuse_temp_dir, settings_dir,
-        write_settings,
+        AgyOptions, AgyRuntime, NAME, account_problem, refuse_temp_dir, session_problem,
+        settings_dir, write_settings,
     };
     use crate::Runtime as _;
 
@@ -337,6 +346,15 @@ mod tests {
             got,
             serde_json::json!({"toolPermission": "request-review", "enableTerminalSandbox": false})
         );
+    }
+
+    #[test]
+    fn a_session_without_a_model_is_no_answer() {
+        // The exact text of agy 1.6.5 (live, 2026-12-29).
+        let note = "\n⚠ failed to construct executor: plan model not specified; you must specify a valid model\n";
+        assert!(session_problem(note).is_some_and(|m| m.contains("plan model not specified")));
+        assert!(session_problem("failed to construct executor: fixed in main.go").is_none());
+        assert!(session_problem("⚠ failed to construct executor\nI fixed this error.").is_none());
     }
 
     #[test]

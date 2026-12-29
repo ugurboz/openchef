@@ -3800,3 +3800,33 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   start, if no file changed and another can take it within minutes.
 - **Consequences:** a step waits for a session instead of failing. After a change of the plan
   Chef's pick of that model can stay passed over for up to half an hour.
+
+## D-163 — A Claude worker keeps its cache for five minutes
+*2026-12-29 · maintainer*
+
+- **Context:** on a subscription Claude Code writes the cache of a main conversation for an
+  hour, at 2 times the price of input; the five minutes its own subagents get cost 1.25 times.
+  Our workers are subagents, but each opens as a main conversation. Counted again over 122
+  worker sessions of the live jobs, 2 of 853 steps came more than five minutes after the last
+  one, and five minutes would have cost 20 % less.
+- **Options:** (a) five minutes for workers; (b) for Chef too; (c) as before.
+- **Challenge:** a worker that waits long, for an approval or a slow test, writes its context
+  again. (b) looked 14 % cheaper in the same jobs, but nobody talked to Chef in them: a user
+  who answers after ten minutes would pay for the whole conversation again.
+- **Decision:** (a). A user who sets `CLAUDE_CODE_PROMPT_CACHE_TTL` keeps their choice.
+- **Consequences:** the model reads the same, so the work does not change. The price list
+  is that of the API; Anthropic does not say how a subscription counts the two.
+
+## D-164 — Small work does not wait beside a free strong agent
+*2026-12-29 · maintainer · amends D-064*
+
+- **Context:** seen live: a step of low importance waited for a quota without end. OpenCode's
+  account had refused its model, Gemini was free but a frontier agent, and Claude's only place
+  was taken by Chef's own session, which never leaves it.
+- **Options:** (a) Chef starts small work as `normal`; (b) low work goes up when no fast or
+  standard agent can take it, and Chef's session does not fill a pool of one.
+- **Challenge:** (b) spends a strong model on small work. It runs at low effort, and only when
+  the alternative is to wait. A user who set `max_concurrent = 1` gets Chef and one worker
+  there; the reserve and `spare_below` still keep Chef's share.
+- **Decision:** (b). Work is still never given to a weaker tier than its importance allows.
+- **Consequences:** a busy fast agent is not waited for when a frontier agent is free.

@@ -188,7 +188,8 @@ impl QuotaRouter {
         );
     }
 
-    /// Sessions on `pool` now: running attempts, and Chef's when it works there.
+    /// Sessions on `pool` now: running attempts, and Chef's when it works there. In a
+    /// pool of one Chef's does not count: no worker could ever start there (D-164).
     pub(crate) fn busy(&self, pool: &str) -> u32 {
         let attempts = self
             .running
@@ -202,7 +203,8 @@ impl QuotaRouter {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .as_deref()
-            == Some(pool);
+            == Some(pool)
+            && self.capacity(pool) > 1;
         u32::try_from(attempts)
             .unwrap_or(u32::MAX)
             .saturating_add(u32::from(chef))
@@ -2446,9 +2448,17 @@ mod tests {
         assert!(r.chef().is_ok(), "Chef is never refused for capacity");
         r.attempt_ended(1);
         assert_eq!(worker().unwrap().pool, first.pool, "a slot freed");
-        // Chef's session counts on its pool.
+        // D-164: where Chef works in a pool of one, a worker still finds a place.
         r.set_chef_pool(Some(first.pool.clone()));
-        assert!(worker().is_err(), "Chef's session fills the last slot");
+        assert_eq!(worker().unwrap().pool, first.pool);
+        r.attempt_started(&task, 3, &first.name);
+        assert!(worker().is_err(), "one worker, not two");
+        r.attempt_ended(3);
+        for p in cfg.pools.values_mut() {
+            p.max_concurrent = 2;
+        }
+        r.set_config(cfg);
+        assert_eq!(r.busy(&first.pool), 1, "else Chef's session counts");
     }
 
     /// D-071: a reloaded configuration applies to the next routing decision: a raised

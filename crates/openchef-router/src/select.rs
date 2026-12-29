@@ -82,7 +82,8 @@ pub const fn allowed_tiers(i: Importance) -> &'static [Tier] {
     }
 }
 
-/// Filters candidates by tier and health and picks one with the strategy.
+/// Filters candidates by tier and health and picks one with the strategy. Work of low
+/// importance goes up to a frontier agent when no other can take it (D-164).
 ///
 /// # Errors
 ///
@@ -93,12 +94,16 @@ pub fn choose(
     counters: &mut Counters,
 ) -> Result<Decision, NoCandidate> {
     const ALL: &[Tier] = &[Tier::Fast, Tier::Standard, Tier::Frontier];
-    let tiers = if req.any_tier {
+    let mut tiers = if req.any_tier {
         ALL
     } else {
         allowed_tiers(req.importance)
     };
-    let eligible = filter(cands, tiers);
+    let mut eligible = filter(cands, tiers);
+    if eligible.is_empty() && req.importance == Importance::Low {
+        tiers = ALL;
+        eligible = filter(cands, tiers);
+    }
     if eligible.is_empty() {
         let tiers: Vec<&str> = tiers.iter().map(|t| t.as_str()).collect();
         return Err(NoCandidate {
@@ -271,6 +276,22 @@ mod tests {
             ..req(Strategy::Ordered, Importance::High)
         };
         assert_eq!(choose(chosen, &c, &mut n).unwrap().agent, "haiku");
+    }
+
+    /// D-164: seen live, a small job waited for a quota while a strong agent was free.
+    #[test]
+    fn low_work_goes_up_only_when_nobody_else_can_take_it() {
+        let mut c = cands();
+        let low = req(Strategy::Auto, Importance::Low);
+        let mut n = Counters::new();
+        assert_eq!(choose(low, &c, &mut n).unwrap().agent, "haiku");
+        c[3].excluded = true;
+        assert_eq!(choose(low, &c, &mut n).unwrap().agent, "opus");
+        for x in &mut c {
+            x.excluded = true;
+        }
+        let none = choose(low, &c, &mut n).unwrap_err();
+        assert_eq!(none.tiers, "fast, standard, frontier");
     }
 
     /// #334: of two agents with the same quota left the one whose work holds up goes
