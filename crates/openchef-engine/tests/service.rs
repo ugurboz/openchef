@@ -3694,6 +3694,35 @@ async fn reopened_finding_escalates() {
     stop(&s).await;
 }
 
+/// D-166: a reviewer whose session breaks is asked once more in a new session, also when
+/// no other provider could review.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reviewer_whose_session_breaks_is_asked_again_in_a_new_one() {
+    let e = env().await;
+    let s = e.service();
+    let id = approved_pipeline(&e, &s, "normal").await;
+    e.claude.push([Turn::editing("done", write_file)]);
+    e.codex.push([
+        Turn::failing(FailureKind::Crashed, "code 404"),
+        Turn::completed(review_answer(&[])),
+    ]);
+    let _a = s.approve(&id).await.unwrap();
+    e.wait_status(&id, TaskStatus::Done).await;
+    let codex = e.codex.turns();
+    assert!(codex.len() == 2 && codex[0] == codex[1], "{codex:?}");
+    let opened = e.codex.calls();
+    let opened = opened
+        .iter()
+        .filter(|c| c.kind == openchef_fake::CallKind::Open);
+    assert_eq!(opened.count(), 2);
+    let done = events_of(&s, &id, EventKind::ReviewFinished).await;
+    assert!(
+        done.len() == 1 && done[0].status.as_deref() == Some("clean"),
+        "{done:?}"
+    );
+    stop(&s).await;
+}
+
 /// A reviewer refused by quota is recorded as skipped for quota; the step commits.
 #[tokio::test(flavor = "multi_thread")]
 async fn reviewer_out_of_quota_is_skipped_for_quota() {
@@ -4608,8 +4637,13 @@ async fn a_lone_provider_audits_its_work_in_a_new_session() {
     let s = e.service_deps(|d| d.engine.router = opus_only());
     let plan = plan_doc("high", "only");
     let answers = [
-        ("clean", Turn::completed(review_answer(&[]))),
-        ("skipped", Turn::failing(FailureKind::Crashed, "it broke")),
+        ("clean", vec![Turn::completed(review_answer(&[]))]),
+        (
+            "skipped",
+            [(); 2]
+                .map(|()| Turn::failing(FailureKind::Crashed, "it broke"))
+                .into(),
+        ),
     ];
     for (outcome, audit) in answers {
         e.claude.push([Turn::completed(plan.clone())]);
@@ -4617,7 +4651,8 @@ async fn a_lone_provider_audits_its_work_in_a_new_session() {
         req.importance = Some(openchef_core::Importance::High);
         let t = s.pipeline(req, false).await.unwrap();
         e.wait_status(&t.id, TaskStatus::AwaitingApproval).await;
-        e.claude.push([Turn::editing("done", write_file), audit]);
+        e.claude.push([Turn::editing("done", write_file)]);
+        e.claude.push(audit);
         let _approved = s.approve(&t.id).await.unwrap();
         e.wait_status(&t.id, TaskStatus::Done).await;
         let events = audit_events(&s, &t.id).await;

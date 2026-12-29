@@ -157,11 +157,18 @@ pub(crate) fn account_problem(answer: &str) -> Option<String> {
 }
 
 /// Whether a turn's whole answer is agy's note that it could not start a model (seen
-/// live: a session opened without a model list). agy ends such a turn normally, but every
-/// prompt of the session ends so; a new session works.
+/// live: a session opened without a model list) or that its service refused the request
+/// (`NOT_FOUND (code 404): …`). agy ends such a turn normally, and the session's next
+/// prompts mostly end so too; a new session works.
 pub(crate) fn session_problem(answer: &str) -> Option<String> {
     let note = answer.trim().strip_prefix('⚠')?.trim();
-    (note.starts_with("failed to construct executor") && !note.contains('\n'))
+    let refused = note.split_once(" (code ").is_some_and(|(name, rest)| {
+        let code = rest.split_once("): ").map_or("", |(code, _)| code);
+        !name.is_empty()
+            && name.chars().all(|c| c.is_ascii_uppercase() || c == '_')
+            && code.parse::<u16>().is_ok()
+    });
+    ((refused || note.starts_with("failed to construct executor")) && !note.contains('\n'))
         .then(|| format!("agy: {note}"))
 }
 
@@ -353,6 +360,9 @@ mod tests {
         // The exact text of agy 1.6.5 (live, 2026-12-29).
         let note = "\n⚠ failed to construct executor: plan model not specified; you must specify a valid model\n";
         assert!(session_problem(note).is_some_and(|m| m.contains("plan model not specified")));
+        let refused = "\n⚠ NOT_FOUND (code 404): Requested entity was not found.\n";
+        assert!(session_problem(refused).is_some_and(|m| m.contains("code 404")));
+        assert!(session_problem("⚠ The API (code 404): is handled").is_none());
         assert!(session_problem("failed to construct executor: fixed in main.go").is_none());
         assert!(session_problem("⚠ failed to construct executor\nI fixed this error.").is_none());
     }

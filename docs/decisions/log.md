@@ -3847,3 +3847,22 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   has its second round.
 - **Consequences:** such findings count as fixed on the planner's word. The step's review and
   the audit still read the work itself.
+
+## D-166 — A judge's broken session is replaced once, and Chef spares its own pool first
+*2026-12-29 · maintainer · amends D-149*
+
+- **Context:** the big job ran again with everything since D-149. agy's service answered a
+  reviewer twice with `NOT_FOUND (code 404)`; OpenChef took that for an invalid review and,
+  with no third provider, committed an important step unreviewed. The job also used twice as
+  much of the Claude account as the run before: Chef gave the plan and the hard steps to
+  Opus, on its own pool, while Gemini had quota.
+- **Options for the review:** (a) the next provider only; (b) once more in a new session,
+  then the next provider. **For the pool:** (c) the router lowers Chef's pool; (d) Chef's
+  instructions say it where the model is chosen.
+- **Challenge:** (b) spends a second turn on a session that may break again. (c) would also
+  hold back work the user pinned to Claude, and guess what Chef will still need.
+- **Decision:** (b) for reviewers, critics, council members, arbiters and auditors, only when
+  the session itself failed. (d): a strong model of another CLI with quota comes before one
+  of Chef's own, and the prompt names a CLI for a part only when the user did.
+- **Consequences:** a job needs at least two providers with quota to profit. More of the work
+  goes to the other subscriptions; its quality has to be watched in the reviews.

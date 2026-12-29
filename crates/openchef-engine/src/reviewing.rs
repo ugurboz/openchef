@@ -587,8 +587,9 @@ impl Run<'_> {
     }
 
     /// A judging agent's turn (reviewer, critic, arbiter) and its one repair turn, for
-    /// structured output validated by `judge.parse`. `Ok(Err(why))` when the answer
-    /// cannot be used; a judge never blocks the work it judges.
+    /// structured output validated by `judge.parse`. A session that breaks is replaced
+    /// once (D-166). `Ok(Err(why))` when the answer cannot be used; a judge never blocks
+    /// the work it judges.
     pub(crate) async fn judge_turns<T>(
         &self,
         index: u32,
@@ -599,7 +600,8 @@ impl Run<'_> {
         judge: &Judge<'_, T>,
     ) -> Result<Result<T, String>, Error> {
         let (mut kind, mut msg) = (TurnKind::Prompt, prompt.to_owned());
-        for turn in 0..2 {
+        let (mut repaired, mut reopened) = (false, false);
+        loop {
             if judge.spends && !self.spend_debate_turn(index).await? {
                 return Ok(Err(self.budget_reason(index)));
             }
@@ -611,6 +613,26 @@ impl Run<'_> {
                 .await?
             {
                 TurnEnd::Completed(r) => r,
+                TurnEnd::Failed(f) if f.kind == FailureKind::Crashed && !reopened => {
+                    let name = &judge_agent.name;
+                    self.notice(
+                        index,
+                        Some(a.id),
+                        format!(
+                            "{name} failed, asking once more in a new session: {}",
+                            f.message
+                        ),
+                    );
+                    self.close_quietly(live.take(), index, a.id).await;
+                    match self.open_session(a, judge_agent, None, None, 2).await {
+                        Ok(l) => *live = Some(l),
+                        Err(e) if e.stopped() || self.shutdown.is_cancelled() => return Err(e),
+                        Err(e) => return Ok(Err(format!("{name} could not start again: {e}"))),
+                    }
+                    (repaired, reopened) = (false, true);
+                    (kind, msg) = (TurnKind::Prompt, prompt.to_owned());
+                    continue;
+                }
                 TurnEnd::Failed(f) => {
                     let quota = out_of_quota(&f);
                     if quota && let Some(cb) = &self.e.cfg.pool_exhausted {
@@ -638,7 +660,8 @@ impl Run<'_> {
             };
             match (judge.parse)(result.structured.as_ref(), &result.final_text) {
                 Ok(r) => return Ok(Ok(r)),
-                Err(problems) if turn == 0 => {
+                Err(problems) if !repaired => {
+                    repaired = true;
                     self.notice(
                         index,
                         Some(a.id),
@@ -659,7 +682,6 @@ impl Run<'_> {
                 }
             }
         }
-        Ok(Err(format!("the {} ended without an answer", judge.what)))
     }
 
     /// Publishes a review's outcome: clean, or the first blocking findings.

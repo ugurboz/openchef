@@ -212,9 +212,11 @@ impl Actor {
             return self.end_turn(EventBody::TurnFailed(f));
         }
         let final_text = t.text.trim().to_owned();
-        if t.tools.is_empty()
-            && let Some((kind, problem)) = self.cli.account_problem(&final_text)
-        {
+        let mut problem = self.cli.session_problem(&final_text);
+        if t.tools.is_empty() {
+            problem = problem.or_else(|| self.cli.account_problem(&final_text));
+        }
+        if let Some((kind, problem)) = problem {
             let mut f = Failure::new(kind, problem);
             f.usage = t.usage;
             return self.end_turn(EventBody::TurnFailed(f));
