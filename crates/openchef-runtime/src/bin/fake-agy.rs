@@ -324,6 +324,11 @@ impl Fake {
                 self.chunk("\n⚠ Verification Required\n");
                 self.done(id, "end_turn");
             }
+            "nomodel" => {
+                // agy 1.6.5 in a session it opened without a model list.
+                self.chunk("\n⚠ failed to construct executor: plan model not specified; you must specify a valid model\n");
+                self.done(id, "end_turn");
+            }
             _ => {
                 self.chunk(&format!("unknown {text}"));
                 self.done(id, "end_turn");
