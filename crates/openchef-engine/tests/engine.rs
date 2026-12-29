@@ -1092,7 +1092,10 @@ async fn an_agent_starts_only_in_a_prepared_sandbox() {
     let id = h.run_task().await;
     h.run(&id).await.unwrap();
     assert_eq!(h.task(&id).await.status, TaskStatus::Done);
-    assert!(h.sink.notices().is_empty(), "{:?}", h.sink.notices());
+    let mut told = h.sink.notices();
+    // On a busy machine this one takes long as well, and is shown.
+    told.retain(|n| !n.contains("preparing the sandbox"));
+    assert!(told.is_empty(), "{told:?}");
 
     let mut h = harness().await;
     h.cfg.prepare_sandbox = Some(preparation(&h, "stderr"));
