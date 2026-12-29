@@ -338,6 +338,9 @@ pub(super) fn read_lines(stdout: impl Read, log: &RawLog, mut deliver: impl FnMu
     }
 }
 
+/// How long the first turn with the user's connectors waits for them to connect.
+const CONNECT_MS: &str = "15000";
+
 /// Characters for the list of the user's skills, which every new session reads (D-158).
 /// With their first words the right one is still found; with names alone it was not.
 const SKILL_LIST: &str = "14000";
@@ -362,12 +365,12 @@ pub(super) fn process_env(spec: &SessionSpec, powershell: bool) -> Vec<(String, 
         spec.own_setup
             .is_some()
             .then(|| ("CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR", "1".to_owned())),
-        // Else the first turn waits up to 30 s for the user's connectors, because we pass
-        // a server of our own. They connect meanwhile; Claude waits for one it needs, and
-        // `alwaysLoad` still brings ours before the turn.
+        // Without the user's connectors nothing is worth waiting for: `alwaysLoad` brings
+        // our server before the turn. With them Chef's turn needs one right away (D-160).
         spec.own_setup
-            .is_some()
-            .then(|| ("CLAUDE_CODE_MCP_STARTUP_WAIT_MS", "0".to_owned())),
+            .as_ref()
+            .map(|o| if o.connectors { CONNECT_MS } else { "0" })
+            .map(|ms| ("CLAUDE_CODE_MCP_STARTUP_WAIT_MS", ms.to_owned())),
         spec.own_setup
             .is_some()
             .then(|| ("SLASH_COMMAND_TOOL_CHAR_BUDGET", SKILL_LIST.to_owned())),

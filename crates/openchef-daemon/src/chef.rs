@@ -84,7 +84,9 @@ orchestrator of AI coding agents. The user talks only to you, in conversations. 
 a full agent, like Claude Code, in the project of the conversation you are handling: \
 your commands start in that folder, and you read, search, edit files and run commands \
 there yourself, under the mode the user chose (D-126). On Claude you have the user's own \
-setup too: their connectors (MCP servers; many show up only when you look with ToolSearch), \
+setup too: their connectors (MCP servers: mail, calendar, documents, issue trackers, hosting and what \
+else they linked; they load only when you call use_connectors, once, then look with \
+ToolSearch), \
 their skills, the web and Claude's own subagents (Agent: several at once to look through a \
 large project, or for a small part you wait for). Look there before you say that something cannot be done, and before \
 you ask the user to do it by hand. Do yourself what one agent does best in one go, also over \
@@ -310,7 +312,13 @@ pub(crate) trait Kitchen: Send + Sync + 'static {
     fn agent(&self) -> Result<Agent, String>;
     /// The session settings for Chef on `agent`, working in `dir` (the project of the
     /// conversation it handles, D-089); `None` is Chef's own folder.
-    fn spec(&self, agent: &Agent, dir: Option<&std::path::Path>) -> Result<SessionSpec, String>;
+    /// With `connectors`, the user's own are loaded too (D-160).
+    fn spec(
+        &self,
+        agent: &Agent,
+        dir: Option<&std::path::Path>,
+        connectors: bool,
+    ) -> Result<SessionSpec, String>;
     /// Chef handles this conversation now: its agent tools act in its project (D-089).
     /// Kitchens without agent tools ignore it.
     fn heard(&self, _acting: Acting) {}
@@ -527,11 +535,23 @@ enum Command {
     Status(oneshot::Sender<Status>),
     /// The user stops the turn under way; answered once Chef was told.
     Interrupt(oneshot::Sender<()>),
+    /// Chef's session needs the user's connectors (D-160).
+    Connect(oneshot::Sender<Connectors>),
     /// The `[chef]` values in force.
     Settings(oneshot::Sender<Settings>),
     /// New `[chef]` values (`config/reload`, D-071), from Chef's next decision on.
     Configure(Settings, oneshot::Sender<()>),
     Stop(oneshot::Sender<()>),
+}
+
+/// What became of Chef's wish for the user's connectors.
+enum Connectors {
+    /// They load before its next turn.
+    Loading,
+    /// This session has them.
+    Loaded,
+    /// Its CLI cannot bring them.
+    None,
 }
 
 /// How a turn's calls went, and whether it may end (D-156).
@@ -557,6 +577,9 @@ enum Session {
     /// The old session, on the pool named, writes its summary and closes; the new one
     /// starts from it.
     Move(Box<dyn DynSession>, String, Opening),
+    /// The same talk in a new process with other settings; when it cannot go on, the last
+    /// opening starts a new session.
+    Again(Box<dyn DynSession>, Opening, Opening),
 }
 
 /// A session ready for a turn: whether it is new, and the summary it starts from when
@@ -587,6 +610,25 @@ impl Session {
                 fresh: true,
                 moved: None,
             }),
+            Self::Again(old, resume, open) => {
+                // Both would write the same session.
+                let _closed = old.close().await;
+                if let Ok(session) = resume.await {
+                    return Ok(Ready {
+                        session,
+                        fresh: false,
+                        moved: None,
+                    });
+                }
+                match open.await {
+                    Ok(session) => Ok(Ready {
+                        session,
+                        fresh: true,
+                        moved: fallback,
+                    }),
+                    Err(e) => Err((e, fallback)),
+                }
+            }
             Self::Move(mut old, pool, open) => {
                 let summary = ask(&mut old, SUMMARY_PROMPT, stop, (kitchen, &pool), None)
                     .await
@@ -721,6 +763,8 @@ impl Chef {
             acting: None,
             session_for: None,
             briefed: BTreeSet::new(),
+            connected: BTreeSet::new(),
+            reopen: false,
             stop: CancellationToken::new(),
             speak: None,
             spoke: HashMap::new(),
@@ -848,6 +892,15 @@ impl Chef {
             .await
             .is_ok()
             && rx.await.unwrap_or(false)
+    }
+
+    /// Has Chef's session loaded again with the user's connectors (D-160).
+    async fn connect(&self) -> Connectors {
+        let (reply, rx) = oneshot::channel();
+        if self.tx.send(Command::Connect(reply)).await.is_err() {
+            return Connectors::None;
+        }
+        rx.await.unwrap_or(Connectors::None)
     }
 
     /// Chef checks before its next turn which agent it should work on (`chef/set`).

@@ -90,6 +90,9 @@ pub struct SessionSpec {
 /// What a session with the user's own setup of the CLI gets besides it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct OwnSetup {
+    /// The user's connectors (MCP servers) too: their lists take up a good part of a new
+    /// session, so they load when the work needs them (D-160).
+    pub connectors: bool,
     /// Runs after some of the session's tools, and may end the turn there (D-156).
     pub after: Option<ToolHook>,
 }

@@ -90,7 +90,12 @@ impl Kitchen for DaemonKitchen {
         self.router.chef().map_err(|e| e.reason)
     }
 
-    fn spec(&self, agent: &Agent, dir: Option<&std::path::Path>) -> Result<SessionSpec, String> {
+    fn spec(
+        &self,
+        agent: &Agent,
+        dir: Option<&std::path::Path>,
+        connectors: bool,
+    ) -> Result<SessionSpec, String> {
         std::fs::create_dir_all(&self.dir)
             .map_err(|e| format!("create {}: {e}", self.dir.display()))?;
         // The project Chef handles (D-089); its own folder when there is none or it is
@@ -112,10 +117,18 @@ impl Kitchen for DaemonKitchen {
             ask_rules: Vec::new(),
             web_access: false,
             own_setup: Some(openchef_runtime::OwnSetup {
+                connectors,
                 after: Some(openchef_runtime::ToolHook {
-                    tools: ["say", "approve", "deny", "answer", "set_project"]
-                        .map(|t| format!("{}{t}", super::actor::CHEF_TOOLS))
-                        .to_vec(),
+                    tools: [
+                        "say",
+                        "approve",
+                        "deny",
+                        "answer",
+                        "set_project",
+                        "use_connectors",
+                    ]
+                    .map(|t| format!("{}{t}", super::actor::CHEF_TOOLS))
+                    .to_vec(),
                     command: self.exe.clone(),
                     args: vec!["mcp".to_owned(), "turn-ends".to_owned()],
                 }),

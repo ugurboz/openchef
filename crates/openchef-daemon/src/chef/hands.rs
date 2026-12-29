@@ -316,6 +316,7 @@ impl Hands {
         let me = status.agent.map_or_else(|| "chef".to_owned(), |a| a.name);
         self.not_the_users_choice(&s, tool, &a).await?;
         match tool {
+            "use_connectors" => self.use_connectors(&a).await,
             "approve" | "deny" => {
                 let done = decide(&s, &me, tool, &a).await?;
                 let finished = a.finished == Some(true);
@@ -594,6 +595,27 @@ impl Hands {
             return Ok("no project matches".to_owned());
         }
         serde_json::to_string(&found).map_err(|e| e.to_string())
+    }
+
+    /// `use_connectors`: the next turn has the user's connectors (D-160).
+    async fn use_connectors(&self, a: &Args) -> Result<String, String> {
+        text_of("use_connectors", "reason", a.reason.as_deref())?;
+        match self.chef.connect().await {
+            Connectors::Loading => {
+                let done = "the user's connectors load as soon as this turn ends, and your \
+                    next one starts by itself with them: end this turn now"
+                    .to_owned();
+                Ok(self.last_words(done, true, None).await)
+            }
+            Connectors::Loaded => {
+                Ok("they are loaded: look for the tool you need with ToolSearch".to_owned())
+            }
+            Connectors::None => Err(
+                "the user's connectors come only with Chef on Claude, during a turn: do it \
+                 another way or tell the user what is missing"
+                    .to_owned(),
+            ),
+        }
     }
 
     /// `set_project`: moves a conversation's work to a project (D-089): it continues

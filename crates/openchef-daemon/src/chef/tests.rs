@@ -124,7 +124,12 @@ impl Kitchen for TestKitchen {
         })
     }
 
-    fn spec(&self, a: &Agent, dir: Option<&std::path::Path>) -> Result<SessionSpec, String> {
+    fn spec(
+        &self,
+        a: &Agent,
+        dir: Option<&std::path::Path>,
+        connectors: bool,
+    ) -> Result<SessionSpec, String> {
         self.specs
             .lock()
             .unwrap()
@@ -137,7 +142,10 @@ impl Kitchen for TestKitchen {
             deny_rules: Vec::new(),
             ask_rules: Vec::new(),
             web_access: false,
-            own_setup: None,
+            own_setup: Some(openchef_runtime::OwnSetup {
+                connectors,
+                after: None,
+            }),
             env: Vec::new(),
             approver: Arc::new(NoTools),
             ask_user: None,
@@ -5464,6 +5472,17 @@ impl Desk {
         conv
     }
 
+    /// Waits until `n` turns reached Chef's sessions.
+    async fn turns_sent(&self, n: usize) {
+        let sent = async {
+            while self.rig.fake.turns().len() < n {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        let in_time = tokio::time::timeout(Duration::from_secs(20), sent).await;
+        assert!(in_time.is_ok(), "{:?}", self.rig.fake.turns());
+    }
+
     /// `say` in `conversation`: the answer, and whether it ends the turn.
     async fn says(&self, conversation: i64, finished: bool) -> (openchef_api::ChefActResult, bool) {
         let args = serde_json::json!({
@@ -5610,5 +5629,82 @@ async fn a_waiting_plan_comes_in_short_and_is_not_sent_back_so() {
         let r = send(whole).await;
         assert!(!r.text.contains("only the start"), "{r:?}");
     }
+    d.close().await;
+}
+
+/// D-160: Chef asks for the user's connectors, its turn ends, and the same session goes on
+/// with them by itself; the conversation keeps them.
+#[tokio::test(flavor = "multi_thread")]
+async fn connectors_load_when_chef_asks() {
+    use openchef_fake::CallKind;
+    let d = Desk::open().await;
+    let _conv = d.chef_works().await;
+    let load = || {
+        let args = serde_json::json!({"reason": "the user's calendar"});
+        d.hands.act("use_connectors", args)
+    };
+    let r = load().await;
+    assert!(r.text.ends_with(openchef_api::TURN_ENDS), "{r:?}");
+    // By itself; Chef "thinks" already while the session opens.
+    d.turns_sent(2).await;
+    let calls = d.rig.fake.calls();
+    let opened: Vec<(CallKind, &str, bool)> = calls
+        .iter()
+        .filter_map(|c| {
+            let setup = c.spec.as_ref()?.own_setup.as_ref()?;
+            Some((c.kind, c.session.as_str(), setup.connectors))
+        })
+        .collect();
+    let id = opened[0].1;
+    assert_eq!(
+        opened,
+        [(CallKind::Open, id, false), (CallKind::Resume, id, true)]
+    );
+    let last = d.rig.fake.turns().pop().unwrap();
+    assert!(
+        last.contains("connectors are loaded") && !last.contains("You are Chef"),
+        "{last}"
+    );
+    assert!(load().await.text.starts_with("they are loaded"));
+    d.close().await;
+}
+
+/// D-160: when the session cannot go on in a new process, a new one starts with the
+/// connectors, and Chef is told everything a new session is told.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lost_session_opens_anew_with_the_connectors() {
+    use openchef_fake::CallKind;
+    let d = Desk::open().await;
+    let _conv = d.chef_works().await;
+    // The first session is open; the next one is to fail.
+    d.turns_sent(1).await;
+    d.rig.fake.fail_next_open(openchef_runtime::Error::Start {
+        runtime: "claude",
+        message: "no conversation found".into(),
+    });
+    let args = serde_json::json!({"reason": "mail"});
+    assert!(!d.hands.act("use_connectors", args).await.refused);
+    // By itself; Chef "thinks" already while the session opens.
+    d.turns_sent(2).await;
+    let calls = d.rig.fake.calls();
+    let last = calls.iter().rev().find_map(|c| {
+        let setup = c.spec.as_ref()?.own_setup.as_ref()?;
+        Some((c.kind, setup.connectors))
+    });
+    assert_eq!(last, Some((CallKind::Open, true)));
+    let told = d.rig.fake.turns().pop().unwrap();
+    assert!(
+        told.contains("You are Chef") && told.contains("connectors are loaded"),
+        "{told}"
+    );
+    d.close().await;
+}
+
+/// D-160: another CLI has no connectors to load, and Chef hears so.
+#[tokio::test(flavor = "multi_thread")]
+async fn without_claude_there_are_no_connectors() {
+    let d = Desk::open().await;
+    let args = serde_json::json!({"reason": "mail"});
+    assert!(d.hands.act("use_connectors", args).await.refused);
     d.close().await;
 }
