@@ -3830,3 +3830,20 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   there; the reserve and `spare_below` still keep Chef's share.
 - **Decision:** (b). Work is still never given to a weaker tier than its importance allows.
 - **Consequences:** a busy fast agent is not waited for when a frontier agent is free.
+
+## D-165 — The critics do not read a revision that answers them
+*2026-12-29 · maintainer · amends D-039, D-040*
+
+- **Context:** the critics of a plan of high importance read it, the planner revises it, and
+  they read the revision. In 14 live critiques that second reading never held a finding up and
+  added one nit. In the one job where it was counted it cost 56,000 tokens, on another
+  subscription or on Claude's.
+- **Options:** (a) one round for `high`; (b) leave the last round out when the revision plainly
+  answers the findings; (c) as before.
+- **Challenge:** the planner may keep the plan where it disagrees, and (a) would hide that.
+  With (b) it can change a step and still miss the point.
+- **Decision:** (b): no blocker was found, and the prompt, files, order or check of every step
+  a finding names is another one now. Anything else is read again, and `critical` work still
+  has its second round.
+- **Consequences:** such findings count as fixed on the planner's word. The step's review and
+  the audit still read the work itself.

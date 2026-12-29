@@ -4,7 +4,7 @@
 
 use openchef_core::Importance;
 
-use crate::plan::Plan;
+use crate::plan::{Plan, PlanStep};
 use crate::review::{Finding, Review, Severity};
 
 /// The importance the council uses: the task's floor, raised by the highest step
@@ -44,6 +44,35 @@ pub fn locate(mut review: Review, plan: &Plan) -> Review {
         }
     }
     review
+}
+
+/// Whether the critics need not read the `revised` plan (D-165): nothing they found was a
+/// blocker, and the work of every step they named is another one now.
+#[must_use]
+pub fn answered(findings: &[(String, Finding)], plan: &Plan, revised: &Plan) -> bool {
+    let work = |s: &PlanStep| {
+        let s = s.clone();
+        (s.prompt, s.files, s.builds_on, s.verify)
+    };
+    let kept = |old: &PlanStep| revised.steps.iter().any(|new| work(new) == work(old));
+    let touches = |s: &PlanStep, file: &str| s.files.iter().any(|f| f == file);
+    findings.iter().all(|(_, f)| {
+        let step = f.contract.as_deref();
+        let step = step.and_then(|c| step_of(c, plan.steps.len()));
+        let changed = match (step, f.file.as_deref()) {
+            (Some(n), _) => !kept(&plan.steps[n - 1]),
+            (None, Some(file)) => {
+                let mut of_file = plan.steps.iter().filter(|s| touches(s, file)).peekable();
+                if of_file.peek().is_some() {
+                    of_file.any(|s| !kept(s))
+                } else {
+                    revised.steps.iter().any(|s| touches(s, file))
+                }
+            }
+            (None, None) => false,
+        };
+        f.severity != Severity::Blocker && changed
+    })
 }
 
 /// The plan as the critics read it.
@@ -127,7 +156,7 @@ mod tests {
     use openchef_core::Importance;
     use serde_json::json;
 
-    use super::{critic_prompt, importance, locate, revision_prompt};
+    use super::{answered, critic_prompt, importance, locate, revision_prompt};
     use crate::plan::Plan;
     use crate::review::{self, Severity};
 
@@ -174,6 +203,31 @@ mod tests {
             ],
             "a step beyond the plan or a free-text contract locates nothing"
         );
+    }
+
+    /// D-165: a revision answers majors by changing the steps they name.
+    #[test]
+    fn a_revision_answers_majors_on_the_steps_it_changed() {
+        let mut old = plan(&["high", "high"]);
+        old.steps[1].prompt = "the second part".into();
+        let found = |severity: &str, file: Option<&str>, contract: Option<&str>| {
+            let doc = json!({"findings": [{"id": "F1", "severity": severity, "file": file,
+                "contract": contract, "claim": "c", "evidence": "e", "fix": "f"}]});
+            let f = review::parse(Some(&doc), "").unwrap().findings.remove(0);
+            vec![("gpt".to_owned(), f)]
+        };
+        let mut new = old.clone();
+        new.steps[1].prompt.push_str(" and test it");
+        new.steps[1].files.push("new.rs".into());
+        let major = |file, contract| answered(&found("major", file, contract), &old, &new);
+        assert!(major(None, Some("step 2")));
+        assert!(!major(None, Some("step 1")), "the planner kept step 1");
+        assert!(major(Some("new.rs"), None), "a file the plan had left out");
+        assert!(!major(Some("other.rs"), None));
+        let blocker = found("blocker", None, Some("step 2"));
+        assert!(!answered(&blocker, &old, &new), "a blocker is read again");
+        new.steps[0].title.push('!');
+        assert!(!answered(&found("major", None, Some("step 1")), &old, &new));
     }
 
     #[test]

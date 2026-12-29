@@ -3033,6 +3033,35 @@ async fn council_revises_a_high_plan() {
     stop(&s).await;
 }
 
+/// D-165: majors whose steps the revision changed need no second critique.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_revision_that_answers_the_majors_is_not_read_again() {
+    let e = env().await;
+    let s = e.service();
+    let revised = plan_doc("high", "first").replace("write out.txt", "write and test out.txt");
+    e.claude.push([
+        Turn::completed(plan_doc("high", "first")),
+        Turn::completed(revised),
+    ]);
+    let found = council_answer(&[("F1", "major", Some("step 1")), ("F2", "nit", None)]);
+    e.codex.push([Turn::completed(found)]);
+    let mut req = e.run("plan carefully");
+    req.importance = Some("high".parse().unwrap());
+    let t = s.pipeline(req, false).await.unwrap();
+    e.wait_status(&t.id, TaskStatus::AwaitingApproval).await;
+    assert_eq!(e.codex.turns().len(), 1, "one critique");
+    let steps = e.store.steps(&t.id).await.unwrap();
+    assert_eq!(steps[0].prompt, "write and test out.txt");
+    let of = |id: &str, status: &str| (id.to_owned(), status.to_owned());
+    assert_eq!(
+        statuses(&e, &t.id, 0).await,
+        [of("gpt/F1", "fixed"), of("gpt/F2", "nit")]
+    );
+    let done = events_of(&s, &t.id, EventKind::CouncilFinished).await;
+    assert_eq!(done.last().unwrap().status.as_deref(), Some("locked"));
+    stop(&s).await;
+}
+
 /// A council finding reported again is settled once too, and does not hold the merge.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_council_finding_reported_twice_is_settled_once() {
