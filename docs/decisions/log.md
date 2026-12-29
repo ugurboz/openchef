@@ -3866,3 +3866,21 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   of Chef's own, and the prompt names a CLI for a part only when the user did.
 - **Consequences:** a job needs at least two providers with quota to profit. More of the work
   goes to the other subscriptions; its quality has to be watched in the reviews.
+
+## D-167 — A step waits for a reviewer that is only busy
+*2026-12-29 · maintainer · amends D-038, D-150*
+
+- **Context:** in team mode two critical steps of one job ended while Claude had both its
+  sessions in use, one of them Chef's own. Their reviews were skipped "for quota" and the
+  work was committed unread; the finished program then failed under parallel sales. Two
+  earlier jobs had lost reviews in the same way.
+- **Options:** (a) wait for a session, for a limited time; (b) let reviewers go over
+  `max_concurrent`; (c) leave it to the final audit.
+- **Challenge:** a step keeps its own session open during its review, so two steps can wait
+  for each other's CLI. (b) breaks a limit the user set. (c) reads the whole change at once
+  and did not find this defect.
+- **Decision:** (a): up to five minutes, for reviews and the audit, and only when a fitting
+  agent has quota and just has to finish. Chef's session, idle while workers run, takes no
+  place when a reviewer is looked for; Chef itself was never held back by the limit (D-062).
+- **Consequences:** a job can take a few minutes longer. A pool can run one session more than
+  its limit while Chef speaks and a reviewer reads.
