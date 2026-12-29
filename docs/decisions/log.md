@@ -3796,5 +3796,7 @@ where they name Go packages or types, read the matching crate (`internal/<x>` â†
   turn it on again.
 - **Decision:** (b). The user's own pick is tried again, and so is the refused agent when the
   others are out of quota: the account may have changed.
+  A step whose agent is refused goes to the next agent by itself, as when an agent cannot
+  start, if no file changed and another can take it within minutes.
 - **Consequences:** a step waits for a session instead of failing. After a change of the plan
   Chef's pick of that model can stay passed over for up to half an hour.
