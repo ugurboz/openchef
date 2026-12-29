@@ -217,7 +217,7 @@ impl Run<'_> {
                 self.audit_skipped(&why);
                 return Ok(Reviewed::Skipped(why));
             }
-            let auditor = match self.route_auditor(&implementers, &failed) {
+            let auditor = match self.route_auditor(&implementers, &failed).await? {
                 Ok(a) => a,
                 Err(no) => {
                     let why = lost.unwrap_or_else(|| {
@@ -255,18 +255,21 @@ impl Run<'_> {
     /// An auditor whose provider implemented no step. When none can work now, one whose
     /// provider did: a session that did not write the code still finds most of what it
     /// breaks, and otherwise nobody reads the change (D-151).
-    fn route_auditor(&self, implementers: &Avoid, failed: &[String]) -> Result<Agent, NoAgent> {
-        let router = &self.e.cfg.router;
+    async fn route_auditor(
+        &self,
+        implementers: &Avoid,
+        failed: &[String],
+    ) -> Result<Result<Agent, NoAgent>, Error> {
         let last = &self.steps[self.steps.len() - 1];
         let mut others = implementers.clone();
         others.runtimes.extend_from_slice(failed);
-        router
-            .route_independent(&self.task, last, &others)
-            .or_else(|no| {
-                let anyone = Avoid::runtimes(failed);
-                let own = router.route_independent(&self.task, last, &anyone);
-                own.map_err(|_| no)
-            })
+        let found = self.free_judge(0, last, &others).await?;
+        Ok(found.or_else(|no| {
+            let anyone = Avoid::runtimes(failed);
+            let router = &self.e.cfg.router;
+            let own = router.route_independent(&self.task, last, &anyone);
+            own.map_err(|_| no)
+        }))
     }
 
     /// Whether another agent read every planned step on its own.

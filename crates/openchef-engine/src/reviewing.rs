@@ -3,7 +3,9 @@
 //! implementer's open session; every fix is re-verified; the step is committed when
 //! nothing blocking is open or the rounds are used up.
 
-use openchef_core::{Attempt, AttemptRole, AttemptStatus, TurnKind};
+use std::time::Duration;
+
+use openchef_core::{Attempt, AttemptRole, AttemptStatus, Step, TurnKind};
 use openchef_runtime::{Failure, FailureKind};
 use openchef_store::{FindingRow, NewAttempt};
 
@@ -20,6 +22,12 @@ use crate::router::{Agent, Avoid, NoAgent};
 use crate::session::Live;
 use crate::step::AttemptEnd;
 use crate::turn::TurnEnd;
+
+/// How often a busy reviewer is looked at again, and how long at most (D-167).
+const BUSY_POLL: Duration = Duration::from_secs(5);
+// shortcut: two steps may hold the session the other one's reviewer needs; the limit ends
+// that. Giving a step's session back during its review would do away with it.
+const BUSY_WAIT: Duration = Duration::from_mins(5);
 
 /// Validates a judging agent's answer: its structured output, else its final text.
 pub(crate) type Parse<'p, T> =
@@ -436,6 +444,31 @@ impl Run<'_> {
         }
     }
 
+    /// An agent outside `avoid` to judge `step`'s work. When all that could are busy, the
+    /// first that is free within [`BUSY_WAIT`]: work is not left unread for a full pool.
+    pub(crate) async fn free_judge(
+        &self,
+        index: u32,
+        step: &Step,
+        avoid: &Avoid,
+    ) -> Result<Result<Agent, NoAgent>, Error> {
+        let mut waited = Duration::ZERO;
+        loop {
+            let router = &self.e.cfg.router;
+            match router.route_independent(&self.task, step, avoid) {
+                Err(no) if no.busy && waited < BUSY_WAIT => {
+                    if waited.is_zero() {
+                        let why = format!("waiting for a free reviewer: {}", no.reason);
+                        self.notice(index, None, why);
+                    }
+                    self.e.sleep(BUSY_POLL, self.shutdown).await?;
+                    waited += BUSY_POLL;
+                }
+                done => return Ok(done),
+            }
+        }
+    }
+
     /// One review round: route a reviewer of another provider, ask for findings in
     /// `plan` mode, repair once. One that cannot start or gives no usable answer makes
     /// room for the next provider; the round is skipped when none is left. The
@@ -457,11 +490,7 @@ impl Run<'_> {
                 self.review_finished(index, None, None, "skipped", &self.budget_reason(index));
                 return Ok(Round::Skipped);
             }
-            let routed = self
-                .e
-                .cfg
-                .router
-                .route_independent(&self.task, &self.steps[i], &avoid);
+            let routed = self.free_judge(index, &self.steps[i], &avoid).await?;
             let reviewer = match (routed, &lost) {
                 (Ok(r), _) => r,
                 (Err(_), Some((attempt, name, why))) => {
@@ -587,8 +616,9 @@ impl Run<'_> {
     }
 
     /// A judging agent's turn (reviewer, critic, arbiter) and its one repair turn, for
-    /// structured output validated by `judge.parse`. `Ok(Err(why))` when the answer
-    /// cannot be used; a judge never blocks the work it judges.
+    /// structured output validated by `judge.parse`. A session that breaks is replaced
+    /// once (D-166). `Ok(Err(why))` when the answer cannot be used; a judge never blocks
+    /// the work it judges.
     pub(crate) async fn judge_turns<T>(
         &self,
         index: u32,
@@ -599,7 +629,8 @@ impl Run<'_> {
         judge: &Judge<'_, T>,
     ) -> Result<Result<T, String>, Error> {
         let (mut kind, mut msg) = (TurnKind::Prompt, prompt.to_owned());
-        for turn in 0..2 {
+        let (mut repaired, mut reopened) = (false, false);
+        loop {
             if judge.spends && !self.spend_debate_turn(index).await? {
                 return Ok(Err(self.budget_reason(index)));
             }
@@ -611,6 +642,26 @@ impl Run<'_> {
                 .await?
             {
                 TurnEnd::Completed(r) => r,
+                TurnEnd::Failed(f) if f.kind == FailureKind::Crashed && !reopened => {
+                    let name = &judge_agent.name;
+                    self.notice(
+                        index,
+                        Some(a.id),
+                        format!(
+                            "{name} failed, asking once more in a new session: {}",
+                            f.message
+                        ),
+                    );
+                    self.close_quietly(live.take(), index, a.id).await;
+                    match self.open_session(a, judge_agent, None, None, 2).await {
+                        Ok(l) => *live = Some(l),
+                        Err(e) if e.stopped() || self.shutdown.is_cancelled() => return Err(e),
+                        Err(e) => return Ok(Err(format!("{name} could not start again: {e}"))),
+                    }
+                    (repaired, reopened) = (false, true);
+                    (kind, msg) = (TurnKind::Prompt, prompt.to_owned());
+                    continue;
+                }
                 TurnEnd::Failed(f) => {
                     let quota = out_of_quota(&f);
                     if quota && let Some(cb) = &self.e.cfg.pool_exhausted {
@@ -638,7 +689,8 @@ impl Run<'_> {
             };
             match (judge.parse)(result.structured.as_ref(), &result.final_text) {
                 Ok(r) => return Ok(Ok(r)),
-                Err(problems) if turn == 0 => {
+                Err(problems) if !repaired => {
+                    repaired = true;
                     self.notice(
                         index,
                         Some(a.id),
@@ -659,7 +711,6 @@ impl Run<'_> {
                 }
             }
         }
-        Ok(Err(format!("the {} ended without an answer", judge.what)))
     }
 
     /// Publishes a review's outcome: clean, or the first blocking findings.

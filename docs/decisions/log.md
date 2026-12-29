@@ -3847,3 +3847,40 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   has its second round.
 - **Consequences:** such findings count as fixed on the planner's word. The step's review and
   the audit still read the work itself.
+
+## D-166 — A judge's broken session is replaced once, and Chef spares its own pool first
+*2026-12-29 · maintainer · amends D-149*
+
+- **Context:** the big job ran again with everything since D-149. agy's service answered a
+  reviewer twice with `NOT_FOUND (code 404)`; OpenChef took that for an invalid review and,
+  with no third provider, committed an important step unreviewed. The job also used twice as
+  much of the Claude account as the run before: Chef gave the plan and the hard steps to
+  Opus, on its own pool, while Gemini had quota.
+- **Options for the review:** (a) the next provider only; (b) once more in a new session,
+  then the next provider. **For the pool:** (c) the router lowers Chef's pool; (d) Chef's
+  instructions say it where the model is chosen.
+- **Challenge:** (b) spends a second turn on a session that may break again. (c) would also
+  hold back work the user pinned to Claude, and guess what Chef will still need.
+- **Decision:** (b) for reviewers, critics, council members, arbiters and auditors, only when
+  the session itself failed. (d): a strong model of another CLI with quota comes before one
+  of Chef's own, and the prompt names a CLI for a part only when the user did.
+- **Consequences:** a job needs at least two providers with quota to profit. More of the work
+  goes to the other subscriptions; its quality has to be watched in the reviews.
+
+## D-167 — A step waits for a reviewer that is only busy
+*2026-12-29 · maintainer · amends D-038, D-150*
+
+- **Context:** in team mode two critical steps of one job ended while Claude had both its
+  sessions in use, one of them Chef's own. Their reviews were skipped "for quota" and the
+  work was committed unread; the finished program then failed under parallel sales. Two
+  earlier jobs had lost reviews in the same way.
+- **Options:** (a) wait for a session, for a limited time; (b) let reviewers go over
+  `max_concurrent`; (c) leave it to the final audit.
+- **Challenge:** a step keeps its own session open during its review, so two steps can wait
+  for each other's CLI. (b) breaks a limit the user set. (c) reads the whole change at once
+  and did not find this defect.
+- **Decision:** (a): up to five minutes, for reviews and the audit, and only when a fitting
+  agent has quota and just has to finish. Chef's session, idle while workers run, takes no
+  place when a reviewer is looked for; Chef itself was never held back by the limit (D-062).
+- **Consequences:** a job can take a few minutes longer. A pool can run one session more than
+  its limit while Chef speaks and a reviewer reads.

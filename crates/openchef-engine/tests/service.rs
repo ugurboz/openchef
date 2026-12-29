@@ -3694,6 +3694,35 @@ async fn reopened_finding_escalates() {
     stop(&s).await;
 }
 
+/// D-166: a reviewer whose session breaks is asked once more in a new session, also when
+/// no other provider could review.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reviewer_whose_session_breaks_is_asked_again_in_a_new_one() {
+    let e = env().await;
+    let s = e.service();
+    let id = approved_pipeline(&e, &s, "normal").await;
+    e.claude.push([Turn::editing("done", write_file)]);
+    e.codex.push([
+        Turn::failing(FailureKind::Crashed, "code 404"),
+        Turn::completed(review_answer(&[])),
+    ]);
+    let _a = s.approve(&id).await.unwrap();
+    e.wait_status(&id, TaskStatus::Done).await;
+    let codex = e.codex.turns();
+    assert!(codex.len() == 2 && codex[0] == codex[1], "{codex:?}");
+    let opened = e.codex.calls();
+    let opened = opened
+        .iter()
+        .filter(|c| c.kind == openchef_fake::CallKind::Open);
+    assert_eq!(opened.count(), 2);
+    let done = events_of(&s, &id, EventKind::ReviewFinished).await;
+    assert!(
+        done.len() == 1 && done[0].status.as_deref() == Some("clean"),
+        "{done:?}"
+    );
+    stop(&s).await;
+}
+
 /// A reviewer refused by quota is recorded as skipped for quota; the step commits.
 #[tokio::test(flavor = "multi_thread")]
 async fn reviewer_out_of_quota_is_skipped_for_quota() {
@@ -3879,6 +3908,80 @@ impl openchef_engine::Router for Pressured {
 
     fn pressure(&self, pool: &str) -> Option<String> {
         (pool == "claude-max").then(|| "pool claude-max is yellow".to_owned())
+    }
+}
+
+/// A router whose reviewers are busy the first `0` times it is asked for one.
+struct Busy(std::sync::Mutex<u32>, Ordered);
+
+impl openchef_engine::Router for Busy {
+    fn route(
+        &self,
+        task: &Task,
+        step: &openchef_core::Step,
+        exclude: &[String],
+    ) -> Result<Agent, openchef_engine::NoAgent> {
+        self.1.route(task, step, exclude)
+    }
+
+    fn agent_named(&self, name: &str) -> Option<Agent> {
+        self.1.agent_named(name)
+    }
+
+    fn route_independent(
+        &self,
+        task: &Task,
+        step: &openchef_core::Step,
+        avoid: &openchef_engine::Avoid,
+    ) -> Result<Agent, openchef_engine::NoAgent> {
+        let mut left = self.0.lock().unwrap();
+        if *left > 0 {
+            *left -= 1;
+            return Err(openchef_engine::NoAgent {
+                resume_at: None,
+                reason: "chatgpt-plus is full (2/2 sessions)".into(),
+                quota: true,
+                busy: true,
+            });
+        }
+        self.1.route_independent(task, step, avoid)
+    }
+}
+
+/// D-167: a step waits for a reviewer that is only busy, but not for ever.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_step_waits_for_a_busy_reviewer() {
+    for (busy, outcome) in [(3, "clean"), (1000, "skipped")] {
+        let e = env().await;
+        let s = e.service_deps(|d| {
+            let agent = |name: &str, runtime: &str, pool: &str| Agent {
+                name: name.into(),
+                runtime: runtime.into(),
+                model: None,
+                pool: pool.into(),
+                effort: None,
+            };
+            let ordered = Ordered {
+                agents: vec![
+                    agent("opus", "claude", "claude-max"),
+                    agent("gpt", "codex", "chatgpt-plus"),
+                ],
+                cooldown: None,
+            };
+            d.engine.router = Arc::new(Busy(busy.into(), ordered));
+            d.engine.sleep = Some(Arc::new(|_| Box::pin(std::future::ready(()))));
+        });
+        let id = approved_pipeline(&e, &s, "normal").await;
+        e.claude.push([Turn::editing("done", write_file)]);
+        e.codex.push([Turn::completed(review_answer(&[]))]);
+        let _a = s.approve(&id).await.unwrap();
+        e.wait_status(&id, TaskStatus::Done).await;
+        let done = events_of(&s, &id, EventKind::ReviewFinished).await;
+        assert!(
+            done.len() == 1 && done[0].status.as_deref() == Some(outcome),
+            "{done:?}"
+        );
+        stop(&s).await;
     }
 }
 
@@ -4608,8 +4711,13 @@ async fn a_lone_provider_audits_its_work_in_a_new_session() {
     let s = e.service_deps(|d| d.engine.router = opus_only());
     let plan = plan_doc("high", "only");
     let answers = [
-        ("clean", Turn::completed(review_answer(&[]))),
-        ("skipped", Turn::failing(FailureKind::Crashed, "it broke")),
+        ("clean", vec![Turn::completed(review_answer(&[]))]),
+        (
+            "skipped",
+            [(); 2]
+                .map(|()| Turn::failing(FailureKind::Crashed, "it broke"))
+                .into(),
+        ),
     ];
     for (outcome, audit) in answers {
         e.claude.push([Turn::completed(plan.clone())]);
@@ -4617,7 +4725,8 @@ async fn a_lone_provider_audits_its_work_in_a_new_session() {
         req.importance = Some(openchef_core::Importance::High);
         let t = s.pipeline(req, false).await.unwrap();
         e.wait_status(&t.id, TaskStatus::AwaitingApproval).await;
-        e.claude.push([Turn::editing("done", write_file), audit]);
+        e.claude.push([Turn::editing("done", write_file)]);
+        e.claude.push(audit);
         let _approved = s.approve(&t.id).await.unwrap();
         e.wait_status(&t.id, TaskStatus::Done).await;
         let events = audit_events(&s, &t.id).await;
