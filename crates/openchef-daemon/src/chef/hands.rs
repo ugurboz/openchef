@@ -1781,6 +1781,13 @@ pub(super) async fn edit_plan(s: &Service, me: &str, a: &Args) -> Result<String,
             |text| openchef_engine::plan::parse(None, text),
         )
         .map_err(|problems| format!("the plan is not valid: {}", problems.join("; ")))?;
+    let now = s.get(&id).await.map_err(|e| e.to_string())?.steps;
+    if let Some(n) = cut_instructions(&plan, &now) {
+        return Err(format!(
+            "step {n} has only the start of its instructions: read the whole plan with \
+             task_status first"
+        ));
+    }
     let steps = s
         .edit_plan_by_chef(&id, &plan)
         .await

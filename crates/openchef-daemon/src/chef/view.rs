@@ -50,7 +50,80 @@ pub(crate) fn task_view(
         "debate_turns": format!("{}/{}", d.debate_turns.0, d.debate_turns.1),
         "plan_approved_by": plan_approved_by(d),
         "merged_into": merged_into,
+        "lands_on": lands_on(d, merged_into),
     })
+}
+
+/// The branch a merge of this done task goes to, so that Chef can name it in the same step.
+fn lands_on<'a>(
+    d: &'a openchef_engine::service::Detail,
+    merged_into: Option<&str>,
+) -> Option<&'a str> {
+    let t = &d.task;
+    let waits = t.status == TaskStatus::Done
+        && t.workspace == openchef_core::Workspace::Git
+        && merged_into.is_none();
+    t.base_branch.as_deref().filter(|_| waits)
+}
+
+/// How much of a step's instructions the digest shows of a plan that waits (D-157).
+pub(crate) const PLAN_START: usize = 300;
+/// How many of a step's files it names.
+const PLAN_FILES: usize = 12;
+
+/// A waiting plan as the digest carries it: enough to present or approve it; the whole
+/// instructions are in `task_status`.
+pub(crate) fn plan_in_short(steps: &[openchef_core::Step]) -> serde_json::Value {
+    let short = |s: &openchef_core::Step| {
+        let mut files: Vec<String> = s.files.iter().take(PLAN_FILES).cloned().collect();
+        if s.files.len() > PLAN_FILES {
+            files.push(format!("+{}", s.files.len() - PLAN_FILES));
+        }
+        let mut v = serde_json::json!({
+            "step": s.index,
+            "title": s.title,
+            "importance": s.importance.as_str(),
+            "instructions_start": openchef_engine::service::cut(&s.prompt, PLAN_START),
+        });
+        if !files.is_empty() {
+            v["files"] = files.into();
+        }
+        if !s.builds_on.is_empty() {
+            v["builds_on"] = s.builds_on.clone().into();
+        }
+        if let Some(cli) = &s.cli {
+            v["cli"] = cli.as_str().into();
+        }
+        if let Some(verify) = &s.verify {
+            v["verify"] = verify.as_str().into();
+        }
+        v
+    };
+    steps.iter().map(short).collect()
+}
+
+/// Adds the plan to a task that waits for its approval.
+pub(crate) fn add_plan(view: &mut serde_json::Value, d: &openchef_engine::service::Detail) {
+    if d.task.status == TaskStatus::AwaitingApproval {
+        view["plan"] = plan_in_short(&d.steps);
+    }
+}
+
+/// The first step (from 1) of `plan` that carries only the start of a present step's
+/// instructions: Chef copied it from the digest, and the rest would be lost.
+pub(super) fn cut_instructions(
+    plan: &openchef_engine::plan::Plan,
+    now: &[openchef_core::Step],
+) -> Option<usize> {
+    let cut = |p: &openchef_engine::plan::PlanStep| {
+        let start = p.prompt.trim().trim_end_matches(['…', '.']).trim_end();
+        let whole = now.iter().any(|s| s.prompt.trim() == p.prompt.trim());
+        // Short instructions may begin like others by chance; the digest's are long.
+        !whole
+            && (PLAN_START / 2..=PLAN_START).contains(&start.chars().count())
+            && now.iter().any(|s| s.prompt.trim().starts_with(start))
+    };
+    plan.steps.iter().position(cut).map(|i| i + 1)
 }
 
 /// The finished steps no command ever checked: the same rule as the report (#358).

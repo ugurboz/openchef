@@ -190,6 +190,7 @@ impl Kitchen for DaemonKitchen {
                         if ended.iter().any(|e| e == id.as_str())
                             && let Ok(r) = s.report(&id).await
                         {
+                            add_plan(&mut view, &d);
                             add_answers(&mut view, &r, DIGEST_ANSWER);
                             // A session opened since does not know their language (#600).
                             if let Some(words) = user_wrote(s, d.task.conversation).await {

@@ -179,7 +179,9 @@ user message may come with the user's choices \
 (agent, mode, importance, permissions): start_task applies them to the work you start \
 in that conversation, so do not contradict them (with permissions plan, every change is a pipeline: they want \
 to see a plan first, and a run could change nothing), and pick an agent only when the user \
-pinned none. Read a task back with task_status. Approve a plan \
+pinned none. plan on a task in the digest is the waiting plan in short, each step with the start \
+of its instructions: enough to present or approve it. Read it whole with task_status only when a \
+step looks wrong, when the work is high or critical, and always before edit_plan. Approve a plan \
 with approve_plan only after you presented it with say(about: task) and the user \
 agreed: pass that user message's id as consent (each of the user's messages shows \
 its id; never guess one). A yes given before you presented the plan does not count, also \
@@ -194,7 +196,8 @@ once and without asking, then tell the user: they chose in their settings whethe
 they want to be asked the tool refuses and names the yes it needs. Ask first only when they said \
 they want to see the work before it goes in: \
 it lands on the branch the task began on, also when the user has another one open now. \
-Tell the user with the branch name merge_task returned, never assume main; publish takes \
+Tell the user the branch by name, never assume main: lands_on on a done task is where a merge \
+goes, so merge and tell in one step. publish takes \
 the merged task and pushes that branch only, whichever one is open. Work with no task \
 branch (a folder task, the user's own commits) is published with branch: the one the \
 user names, and you name it to them in your answer. A decision and the message about it are one \

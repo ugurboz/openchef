@@ -1936,10 +1936,8 @@ fn digest_is_compact() {
     );
 }
 
-/// #312: the view says who let a plan run and where a done task was merged.
-#[test]
-fn task_view_names_the_plan_approver_and_the_merge() {
-    let now = time::OffsetDateTime::UNIX_EPOCH;
+/// A pipeline of one running step.
+fn one_step(now: time::OffsetDateTime) -> openchef_engine::service::Detail {
     let mut t = crate::policy::tests::test_task(
         std::path::Path::new("/w"),
         openchef_core::PermissionMode::Manual,
@@ -1961,7 +1959,7 @@ fn task_view_names_the_plan_approver_and_the_merge() {
         verified_commit: None,
         updated_at: now,
     };
-    let mut d = openchef_engine::service::Detail {
+    openchef_engine::service::Detail {
         task: t,
         steps: vec![step],
         attempts: Vec::new(),
@@ -1969,7 +1967,14 @@ fn task_view_names_the_plan_approver_and_the_merge() {
         debate_turns: (0, 0),
         driving: false,
         chef: Vec::new(),
-    };
+    }
+}
+
+/// #312: the view says who let a plan run and where a done task was merged.
+#[test]
+fn task_view_names_the_plan_approver_and_the_merge() {
+    let now = time::OffsetDateTime::now_utc();
+    let mut d = one_step(now);
     let by = |d: &openchef_engine::service::Detail| {
         super::task_view(d, &[], None, now)["plan_approved_by"].clone()
     };
@@ -1987,6 +1992,14 @@ fn task_view_names_the_plan_approver_and_the_merge() {
     assert_eq!(by(&d), serde_json::Value::Null, "not approved yet");
     let view = super::task_view(&d, &[], Some("main"), now);
     assert_eq!(view["merged_into"], "main");
+    // D-157: only a done git task that is not merged yet names where it lands.
+    let mut done = d.clone();
+    done.task.status = openchef_core::TaskStatus::Done;
+    done.task.workspace = openchef_core::Workspace::Git;
+    done.task.base_branch = Some("work".into());
+    let lands = |merged| super::task_view(&done, &[], merged, now)["lands_on"].clone();
+    assert_eq!(lands(None), "work");
+    assert_eq!(lands(Some("work")), serde_json::Value::Null);
     assert_eq!(
         view["unchecked_steps"],
         serde_json::json!([]),
@@ -5554,5 +5567,48 @@ async fn a_message_is_not_said_after_a_refused_decision() {
         !r.refused && !r.text.ends_with(openchef_api::TURN_ENDS),
         "{r:?}"
     );
+    d.close().await;
+}
+
+/// D-157: the wake's digest carries the waiting plan in short, and a plan sent back with
+/// only that much of a step's instructions is refused.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_waiting_plan_comes_in_short_and_is_not_sent_back_so() {
+    use serde_json::json;
+    let d = Desk::open().await;
+    let long = format!(
+        "Write the parser. {}",
+        "Take care of every rule. ".repeat(40)
+    );
+    let step = |prompt: &str| {
+        json!({"title": "a", "prompt": prompt, "files": ["out.txt"], "verify": "true",
+            "size": "small", "importance": "normal", "reason": "needed"})
+    };
+    let id = d.planned(vec![step(&long)]).await;
+    let steps = d.s.get(&id).await.unwrap().steps;
+    let short = super::plan_in_short(&steps);
+    let start = short[0]["instructions_start"].as_str().unwrap().to_owned();
+    assert_eq!(
+        (
+            &short[0]["files"],
+            &short[0]["verify"],
+            short[0].get("builds_on")
+        ),
+        (&json!(["out.txt"]), &json!("true"), None)
+    );
+    assert!(start.starts_with("Write the parser.") && start.chars().count() <= 301);
+    let send = |prompt: &str| {
+        let plan = json!({"title": "Build it", "steps": [step(prompt)]});
+        let args = json!({"task": id.to_string(), "plan": plan, "reason": "r"});
+        d.hands.act("edit_plan", args)
+    };
+    for cut in [start.as_str(), start.trim_end_matches('…')] {
+        let r = send(cut).await;
+        assert!(r.refused && r.text.contains("only the start"), "{r:?}");
+    }
+    for whole in [long.as_str(), "Write the lexer instead."] {
+        let r = send(whole).await;
+        assert!(!r.text.contains("only the start"), "{r:?}");
+    }
     d.close().await;
 }
