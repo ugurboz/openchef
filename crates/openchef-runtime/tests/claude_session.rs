@@ -144,7 +144,7 @@ fn harness(scenario: &str) -> Harness {
         deny_rules: Vec::new(),
         ask_rules: Vec::new(),
         web_access: false,
-        own_setup: false,
+        own_setup: None,
         env,
         approver: Arc::new(approver.clone()),
         ask_user: None,
@@ -288,7 +288,7 @@ fn kinds(events: &[Event]) -> Vec<&'static str> {
 async fn a_subagents_tool_calls_show_in_the_users_own_setup() {
     let h = harness("1");
     let own = SessionSpec {
-        own_setup: true,
+        own_setup: Some(openchef_runtime::OwnSetup::default()),
         ..h.spec.clone()
     };
     let mut s = h.runtime.open(own).await.unwrap();

@@ -3673,3 +3673,79 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   and every path in `AGENTS.md` and the architecture exists. Its messages say what to do.
   (b) by hand, before a release.
 - **Consequences:** a file moved or removed fails CI until the two documents say so.
+
+## D-155 — With work in hand, Chef changes its agent only with the user's yes
+*2026-12-28 · maintainer*
+
+- **Context:** with 5 % of the pool left, the ladder moved Chef to the cheaper model in the
+  minute a big task ended (live, 2026-12-28). The new session read the work again: a third of
+  what Chef spent on the job, more than the cheaper model saved.
+- **Options:** (a) never move during work; (b) move when the rest of the work pays for it;
+  (c) ask the user.
+- **Challenge:** (a) also stops a user who picks another model on the screen. (b) needs to know
+  how much work is left, and nobody does.
+- **Decision:** (c). Work is in hand while a task plans, waits for approval, runs, is reviewed
+  or waits for quota, and until the user heard how it ended. A question then says from which
+  model to which and why: move now, or when the work is done. Without an answer, also while
+  the user is away, Chef stays and moves by itself afterwards. A choice in `/model` or `/chef`
+  asks at once. An empty pool, a CLI turned off and a failed session still move Chef without a
+  question, because it could not work on.
+- **Consequences:** a low pool can run out under Chef, which then hands over as before (D-062).
+
+## D-156 — Chef's last message ends its turn
+*2026-12-28 · maintainer*
+
+- **Context:** every step Chef takes reads its whole session again. A decision and the message
+  about it were two steps, and a third followed whose text nobody sees: a tenth of what Chef
+  spent on a big job.
+- **Options:** (a) say so in its role; (b) interrupt the turn from outside; (c) a hook of the
+  CLI.
+- **Challenge:** (a) cannot work: a CLI asks the model again after every tool. (b) races with
+  that request and leaves an aborted one in the session.
+- **Decision:** (c). `say`, `approve`, `deny` and `answer` take `finished`. When the turn may
+  end, the daemon's answer says so, and a `PostToolUse` hook that OpenChef gives Claude Code
+  for Chef's session (`openchef mcp turn-ends`) stops the turn. The daemon decides, not the
+  hook: never while the user wrote something Chef may not have read, or while another request
+  waits for it. A message sent together with a decision that OpenChef refused is not said:
+  Chef reads why first.
+- **Consequences:** Chef on another CLI, or with hooks turned off, takes one step more, as
+  before.
+
+## D-157 — The message that wakes Chef carries the waiting plan
+*2026-12-28 · maintainer*
+
+- **Context:** the digest named one step of a plan that waits for approval. Chef fetched the
+  whole plan: one step more, and all its instructions stayed in its session.
+- **Options:** (a) the whole plan in the digest; (b) the titles; (c) a short form.
+- **Challenge:** (a) saves only the step. (b) made Chef present and rewrite plans it had not
+  read.
+- **Decision:** (c): of each step its title, files, check, CLI, what it builds on and the
+  start of its instructions. `task_status` still has all of it, and `edit_plan` refuses
+  instructions that are only the start of the present ones. A finished task names the branch
+  it lands on, so merging and telling the user fit in one step.
+- **Consequences:** Chef judges the instructions by their start unless it asks for more.
+
+## D-158 — Chef sees the user's skills with short descriptions
+*2026-12-28 · maintainer*
+
+- **Context:** a new session of Chef listed 170 skills with their descriptions, a fifth of
+  what it read before its first word.
+- **Options:** (a) names only; (b) a smaller budget for the descriptions; (c) as it is.
+- **Challenge:** with (a) a small trial picked a weaker skill than with descriptions.
+- **Decision:** (b), 14,000 characters: every name, and a line on what it is for. Someone with
+  few skills sees their descriptions whole.
+- **Consequences:** a skill whose use shows only far into its description may be missed; the
+  user can name it.
+
+## D-159 — Chef opens a council by itself only for critical, open questions
+*2026-12-29 · maintainer*
+
+- **Context:** Chef could plan by council whenever the work was high or critical (D-101). It
+  calls most big jobs high, so a job that was fully specified got one: the plans and votes
+  cost as much as a third of the whole plain job, and Chef carried the texts through the rest.
+- **Options:** (a) only when the user asks; (b) also for critical work with two approaches that
+  lead to very different results; (c) as it was.
+- **Challenge:** (a) takes a decision from Chef that sometimes pays off.
+- **Decision:** (b). `/council` and a request in words work as before.
+- **Consequences:** a wrong approach to important work is caught by the plan's approval, the
+  reviews and the audit, not by a second plan.

@@ -517,6 +517,7 @@ pub(crate) fn settings_methods(
             })
         }),
     );
+    let mover = chef.clone();
     let (r, path) = (Arc::clone(&router), config.clone());
     methods.insert(
         METHOD_CONFIG_RELOAD.into(),
@@ -537,11 +538,16 @@ pub(crate) fn settings_methods(
         METHOD_SETTINGS_SET.into(),
         Arc::new(move |_conn, params, _cancel| {
             let (r, c, path) = (Arc::clone(&router), cfg.clone(), config.clone());
-            let cat = Arc::clone(&catalog);
+            let (cat, chef) = (Arc::clone(&catalog), mover.clone());
             Box::pin(async move {
                 let p: SetSettingsParams = decode_required(params)?;
                 let models = from_wire(&p.settings, &c, &r.models(), listed_now(&cat))?;
+                let before = r.chef().ok();
                 set_models(&r, &models, p.persist.then_some(path)).await?;
+                if r.chef().ok() != before {
+                    // With work in hand Chef asks right away whether to move (D-155).
+                    chef.recheck().await;
+                }
                 encode(&to_wire(&models, &c, &r, &cat))
             })
         }),

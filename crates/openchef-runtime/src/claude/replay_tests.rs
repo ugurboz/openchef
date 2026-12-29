@@ -89,7 +89,7 @@ async fn replay(name: &str) -> Replay {
         deny_rules: Vec::new(),
         ask_rules: Vec::new(),
         web_access: false,
-        own_setup: false,
+        own_setup: None,
         env: Vec::new(),
         approver: approver.clone(),
         ask_user: None,

@@ -277,7 +277,11 @@ Rules every adapter must follow:
   default`), never a repository's; ask rules on commands, edits, web tools and `mcp__*`
   bring each use to the approver. Its first turn does not wait for the user's connectors
   (`CLAUDE_CODE_MCP_STARTUP_WAIT_MS=0`; else up to 30 s, because OpenChef passes a server of
-  its own): they connect meanwhile and Claude waits for the one it needs. Every session is
+  its own): they connect meanwhile and Claude waits for the one it needs. The user's skills
+  are listed with the first words of their descriptions
+  (`SLASH_COMMAND_TOOL_CHAR_BUDGET=14000`, D-158). A `PostToolUse` hook (`openchef mcp
+  turn-ends`) ends the turn after Chef's last message when the daemon's answer to that call
+  says so (D-156). Every session is
   told of the project's `CLAUDE.md` or `AGENTS.md`, which neither kind loads.
 - **Turn correlation (D-009, D-012):** one `result` per user message; a turn ends on the
   result whose per-process `result_index` matches it. Interrupt waits for the owed

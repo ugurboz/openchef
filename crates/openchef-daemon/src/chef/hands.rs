@@ -63,6 +63,8 @@ pub(super) struct Args {
     /// A model from `list_models` (D-092).
     pub(super) model: Option<String>,
     pub(super) text: Option<String>,
+    /// `say`, `approve`, `deny`, `answer`: nothing is left to do after it (D-156).
+    pub(super) finished: Option<bool>,
     pub(super) reason: Option<String>,
     pub(super) conversation: Option<i64>,
     pub(super) about: Option<String>,
@@ -152,6 +154,7 @@ pub(super) fn repeat_key(tool: &str, args: &serde_json::Value) -> Option<String>
     let mut args = args.clone();
     if let Some(o) = args.as_object_mut() {
         drop(o.remove("reason"));
+        drop(o.remove("finished"));
     }
     Some(format!("{tool} {args}"))
 }
@@ -262,6 +265,9 @@ impl Hands {
                 if let Some(key) = key {
                     self.chef.acted(key, format!("{tool}: {text}")).await;
                 }
+                if other_than_asked(tool, &text) {
+                    self.chef.must_read(tool.to_owned(), text.clone()).await;
+                }
                 openchef_api::ChefActResult {
                     text,
                     refused: false,
@@ -278,11 +284,24 @@ impl Hands {
                         .collect();
                     record(s.chef_action(&task, "chef", &tool, &why).await);
                 }
+                if tool != "say" {
+                    self.chef.must_read(tool.to_owned(), text.clone()).await;
+                }
                 openchef_api::ChefActResult {
                     text,
                     refused: true,
                 }
             }
+        }
+    }
+
+    /// `done`, marked when Chef said it is `finished` and its turn may end with this call,
+    /// which decided the request `decided` (D-156).
+    async fn last_words(&self, done: String, finished: bool, decided: Option<i64>) -> String {
+        if finished && self.chef.ends(decided).await {
+            format!("{done}; {}", openchef_api::TURN_ENDS)
+        } else {
+            done
         }
     }
 
@@ -297,8 +316,16 @@ impl Hands {
         let me = status.agent.map_or_else(|| "chef".to_owned(), |a| a.name);
         self.not_the_users_choice(&s, tool, &a).await?;
         match tool {
-            "approve" | "deny" => decide(&s, &me, tool, &a).await,
-            "answer" | "hand_over" => answer(&s, &me, tool, &a).await,
+            "approve" | "deny" => {
+                let done = decide(&s, &me, tool, &a).await?;
+                let finished = a.finished == Some(true);
+                Ok(self.last_words(done, finished, a.request).await)
+            }
+            "answer" | "hand_over" => {
+                let done = answer(&s, &me, tool, &a).await?;
+                let finished = tool == "answer" && a.finished == Some(true);
+                Ok(self.last_words(done, finished, a.request).await)
+            }
             "cancel" => {
                 let (id, why) = (
                     task_of(tool, &a)?,
@@ -602,15 +629,34 @@ impl Hands {
             ));
         };
         let to = said.conversation;
+        // Before the message waits in its new conversation.
+        let ends = self.chef.ends(None).await;
         self.chef.moved(said).await;
-        Ok(format!(
+        let moved = format!(
             "moved to {}: end this turn now, without reading or running anything; \
              your next turn runs in that project, in conversation {to}, and continues \
              the user's request there",
             folder.display()
-        ))
+        );
+        Ok(if ends {
+            format!("{moved}; {}", openchef_api::TURN_ENDS)
+        } else {
+            moved
+        })
     }
 }
+
+/// Whether a call that ran did something else than Chef asked for, so that a message
+/// written with it is not true.
+fn other_than_asked(tool: &str, text: &str) -> bool {
+    (tool == "start_task" && text.contains(NOT_YOUR_PICK))
+        || (tool == "merge_task" && text.starts_with(CONFLICT))
+}
+
+/// `start_task`'s answer when another agent than the one chosen does the work.
+const NOT_YOUR_PICK: &str = "does it, not your pick";
+/// How `merge_task`'s answer begins when the work did not go in.
+const CONFLICT: &str = "conflict in";
 
 /// Makes `dir` for `set_project`, as an agent would with `mkdir -p`: never in the
 /// operating system's folders, which stay the user's (D-049).
@@ -640,6 +686,13 @@ impl Hands {
         let text = a.text.as_deref().map_or("", str::trim);
         if text.is_empty() || text.chars().count() > MAX_SAY {
             return Err(format!("say needs a text of 1 to {MAX_SAY} characters"));
+        }
+        let finished = a.finished == Some(true);
+        if finished && let Some(what) = self.chef.unread().await {
+            return Err(format!(
+                "not said, because a call before it did not do what you asked for ({what}). \
+                 Go on from there; if your message already says so, send it again"
+            ));
         }
         let about = a
             .about
@@ -674,7 +727,7 @@ impl Hands {
             )
             .await
             .map_err(|e| e.to_string())?;
-        self.chef.spoke(conversation).await;
+        self.chef.spoke(conversation, text.to_owned()).await;
         if let Some(id) = &about {
             let note = format!("said in conversation {conversation}: {}", one_line(text));
             record(s.chef_action(id, me, "say", &note).await);
@@ -695,7 +748,8 @@ impl Hands {
                 msg.id
             )
         } else {
-            format!("said (message {})", msg.id)
+            let done = format!("said (message {})", msg.id);
+            self.last_words(done, finished, None).await
         })
     }
 }
@@ -983,7 +1037,7 @@ impl Hands {
                     .map_err(|e| format!("{id} conflicts in {}; {e}", files.join(", ")))?;
                 resolves(s, me, &fix.id, &id).await;
                 format!(
-                    "conflict in {}; started {} to resolve it",
+                    "{CONFLICT} {}; started {} to resolve it",
                     files.join(", "),
                     fix.id
                 )
@@ -1343,7 +1397,7 @@ pub(super) async fn start_task(
     }
     if let Some((agent, why)) = s.stands_in(&task) {
         let runs = agent.runs();
-        let told = format!("; {runs} does it, not your pick: {why}. Tell the user who does it");
+        let told = format!("; {runs} {NOT_YOUR_PICK}: {why}. Tell the user who does it");
         out.push_str(&told);
     }
     Ok(out)
@@ -1727,6 +1781,13 @@ pub(super) async fn edit_plan(s: &Service, me: &str, a: &Args) -> Result<String,
             |text| openchef_engine::plan::parse(None, text),
         )
         .map_err(|problems| format!("the plan is not valid: {}", problems.join("; ")))?;
+    let now = s.get(&id).await.map_err(|e| e.to_string())?.steps;
+    if let Some(n) = cut_instructions(&plan, &now) {
+        return Err(format!(
+            "step {n} has only the start of its instructions: read the whole plan with \
+             task_status first"
+        ));
+    }
     let steps = s
         .edit_plan_by_chef(&id, &plan)
         .await

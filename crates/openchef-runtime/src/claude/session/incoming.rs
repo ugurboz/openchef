@@ -55,7 +55,7 @@ impl Actor {
             }
             // A subagent at work is the turn at work: its tool calls show that (D-135).
             // Its text is not the answer, nor its context the session's.
-            "assistant" if !env.is_subagent() || self.spec.own_setup => {
+            "assistant" if !env.is_subagent() || self.spec.own_setup.is_some() => {
                 self.on_assistant(generation, &env.message, env.is_subagent());
             }
             "user" if env.is_replay => {

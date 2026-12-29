@@ -54,6 +54,10 @@ pub(crate) struct ChefTools {
     acting: Arc<Mutex<Option<Acting>>>,
 }
 
+/// The answers to whether Chef may change its agent during work (D-155).
+const MOVE_NOW: &str = "Move now";
+const MOVE_LATER: &str = "When the work is done";
+
 /// What Chef is told when its request needs the user, who is away.
 const NEEDS_USER: &str = "This stays the user's own call, and they are away. Leave it for \
     them, go on with the rest, and tell them with say what waits.";
@@ -117,6 +121,38 @@ impl ChefTools {
     /// Records the conversation the user spoke in last.
     pub(crate) fn heard(&self, acting: Acting) {
         *self.acting.lock().unwrap_or_else(PoisonError::into_inner) = Some(acting);
+    }
+
+    /// Asks the user in `conversation` whether Chef may change its agent during work
+    /// (D-155); `None` when they are away, leave or do not answer.
+    pub(crate) async fn ask_move(
+        &self,
+        conversation: i64,
+        question: String,
+        cancel: CancellationToken,
+    ) -> Option<bool> {
+        if self.user_away() {
+            return None;
+        }
+        let ask = AskRequest {
+            task: None,
+            conversation: Some(conversation),
+            agent: CHEF_AGENT.to_owned(),
+            kind: openchef_core::ApprovalKind::Question,
+            tool: None,
+            summary: question,
+            options: vec![MOVE_NOW.to_owned(), MOVE_LATER.to_owned()],
+            raw: None,
+            chef: false,
+            undecided: None,
+        };
+        match ask_until_away(&*self.queue, ask, &cancel, Some(&*self.away)).await? {
+            Ok(got) if got.status == ApprovalStatus::Answered => {
+                Some(got.answer.as_deref() == Some(MOVE_NOW))
+            }
+            // Expired or withdrawn: nobody said yes, so Chef stays.
+            Ok(_) | Err(_) => None,
+        }
     }
 
     fn outcome(&self, req: &ApprovalRequest) -> Outcome {
@@ -467,6 +503,22 @@ mod tests {
 
     async fn decide(t: &ChefTools, r: ApprovalRequest) -> openchef_runtime::Decision {
         t.approve(r, CancellationToken::new()).await.unwrap()
+    }
+
+    /// D-155: only "Move now" is a yes; a user who is away is not asked.
+    #[tokio::test]
+    async fn a_move_needs_the_users_own_yes() {
+        for (answer, away, want) in [
+            (super::MOVE_NOW, false, Some(true)),
+            (super::MOVE_LATER, false, Some(false)),
+            (super::MOVE_NOW, true, None),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let (mut t, _, _) = tools(dir.path(), "", None, away, ApprovalStatus::Answered);
+            t.queue = FakeQueue::with(ApprovalStatus::Answered, Some(answer));
+            let got = t.ask_move(7, "Move?".into(), CancellationToken::new());
+            assert_eq!(got.await, want, "{answer}, away {away}");
+        }
     }
 
     /// Loading a skill or a tool changes nothing: it needs no copy of the folder and does

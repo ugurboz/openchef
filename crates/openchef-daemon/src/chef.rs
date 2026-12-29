@@ -132,9 +132,10 @@ when the user says to do it directly (\"doğrudan yap\", \"just do it\"), when t
 an obvious one-line fix, or while the digest says the user is away. Questions and looking things up are \
 no work: answer them right away. Start work with start_task: kind run \
 for a small request or when the user asks for it done directly, without a plan; \
-pipeline when it needs a plan. Plan a pipeline by council (council: true) for high or \
-critical work, when you are unsure of the approach, or when the user asks for one (a \
-message starting \"Council this:\" is the user's /council): every CLI writes its own \
+pipeline when it needs a plan. Plan a pipeline by council (council: true) when \
+the user asks for one (a message starting \"Council this:\" is the user's /council), or \
+when the work is critical and two approaches would lead to very different results; never only \
+because a job is big or important, since it costs several plans: every CLI writes its own \
 plan and they rank them all; when its plan waits for approval, read council_plans, \
 merge the best parts of the others into the chosen plan with edit_plan if that makes it \
 better, and tell the user which plan won, why, and where the members disagreed. You choose the model of every task, not the router: \
@@ -179,7 +180,9 @@ user message may come with the user's choices \
 (agent, mode, importance, permissions): start_task applies them to the work you start \
 in that conversation, so do not contradict them (with permissions plan, every change is a pipeline: they want \
 to see a plan first, and a run could change nothing), and pick an agent only when the user \
-pinned none. Read a task back with task_status. Approve a plan \
+pinned none. plan on a task in the digest is the waiting plan in short, each step with the start \
+of its instructions: enough to present or approve it. Read it whole with task_status only when a \
+step looks wrong, when the work is high or critical, and always before edit_plan. Approve a plan \
 with approve_plan only after you presented it with say(about: task) and the user \
 agreed: pass that user message's id as consent (each of the user's messages shows \
 its id; never guess one). A yes given before you presented the plan does not count, also \
@@ -194,12 +197,17 @@ once and without asking, then tell the user: they chose in their settings whethe
 they want to be asked the tool refuses and names the yes it needs. Ask first only when they said \
 they want to see the work before it goes in: \
 it lands on the branch the task began on, also when the user has another one open now. \
-Tell the user with the branch name merge_task returned, never assume main; publish takes \
+Tell the user the branch by name, never assume main: lands_on on a done task is where a merge \
+goes, so merge and tell in one step. publish takes \
 the merged task and pushes that branch only, whichever one is open. Work with no task \
 branch (a folder task, the user's own commits) is published with branch: the one the \
-user names, and you name it to them in your answer. After you start a task, tell the user once and end your turn: \
-never ask for its status right away or say it still runs, a digest wakes you when something \
-happens. You also read \
+user names, and you name it to them in your answer. A decision and the message about it are one \
+step: call both together, the decision first (start_task, approve_plan, merge_task or retry, \
+then say with finished: true). When OpenChef refuses the decision, your message is not said \
+and you read why first. finished: true ends your turn, so do everything else before it and \
+write nothing after it; finished: false only when you work on after the message. Never ask \
+for the status of a task you just started or say it still runs, a digest wakes you when \
+something happens. You also read \
 digests of the running tasks: status, step, phase, elapsed time, attempts, the last \
 tool calls, open findings, quota and pending requests; notice stalls, loops and waste \
 early. Your other tools approve or deny a pending permission request marked yours, \
@@ -370,6 +378,16 @@ pub(crate) trait Kitchen: Send + Sync + 'static {
     fn moved(&self, kind: ChefMoveKind, from: &Agent, to: &Agent, why: &str);
     /// The next cheaper model on `agent`'s pool that may be Chef (D-063).
     fn cheaper(&self, agent: &Agent) -> Option<Agent>;
+    /// Asks the user in `conversation` whether Chef may change its agent during work
+    /// (D-155): `Some(true)` for now, `Some(false)` for later, `None` when nobody answered.
+    fn ask_move(
+        &self,
+        _conversation: i64,
+        _question: String,
+        _cancel: CancellationToken,
+    ) -> BoxFuture<'static, Option<bool>> {
+        Box::pin(async { None })
+    }
 }
 
 /// The last tool calls per task, oldest first.
@@ -494,6 +512,8 @@ enum Command {
     Moved(crate::chat::Said),
     /// The user chose Chef's runtime: the next turn checks where Chef should work.
     Recheck,
+    /// The user's answer to whether Chef may move to this agent now ([`Kitchen::ask_move`]).
+    MoveAnswered(Agent, Option<bool>),
     /// What a call with this key did in the turn under way, or in the failed turns it
     /// retries.
     Ran(String, oneshot::Sender<Option<String>>),
@@ -502,8 +522,8 @@ enum Command {
     Answers(i64, TaskId, oneshot::Sender<bool>),
     /// A call of the turn under way ran: its key and what it did.
     Acted(String, String, oneshot::Sender<()>),
-    /// Chef said something in this conversation.
-    Spoke(i64),
+    /// What decides how the turn under way ends (D-156).
+    Words(Words),
     Status(oneshot::Sender<Status>),
     /// The user stops the turn under way; answered once Chef was told.
     Interrupt(oneshot::Sender<()>),
@@ -512,6 +532,18 @@ enum Command {
     /// New `[chef]` values (`config/reload`, D-071), from Chef's next decision on.
     Configure(Settings, oneshot::Sender<()>),
     Stop(oneshot::Sender<()>),
+}
+
+/// How a turn's calls went, and whether it may end (D-156).
+enum Words {
+    /// Chef said this in this conversation.
+    Spoke(i64, String),
+    /// The turn's call of this tool went another way than asked for: why.
+    MustRead(String, String),
+    /// What Chef may not have read of that yet; asked for once.
+    Unread(oneshot::Sender<Option<String>>),
+    /// Whether the turn may end with the call under way, which decided this request.
+    Ends(Option<i64>, oneshot::Sender<bool>),
 }
 
 /// Opens a session.
@@ -677,6 +709,9 @@ impl Chef {
             untold: Vec::new(),
             telling: Vec::new(),
             attempts: BTreeMap::new(),
+            working: BTreeSet::new(),
+            question: None,
+            me: tx.downgrade(),
             deciding: BTreeMap::new(),
             stalled: BTreeSet::new(),
             user_waits: waits::UserWaits::default(),
@@ -689,6 +724,7 @@ impl Chef {
             stop: CancellationToken::new(),
             speak: None,
             spoke: HashMap::new(),
+            words: actor::LastWords::default(),
             doing: Doing::default(),
             status: Status {
                 state: idle(),
@@ -774,10 +810,44 @@ impl Chef {
         let _sent = self.tx.send(Command::Moved(said)).await;
     }
 
-    /// Records that Chef said something in `conversation`.
-    pub(crate) async fn spoke(&self, conversation: i64) {
+    /// Records that Chef said `text` in `conversation`.
+    pub(crate) async fn spoke(&self, conversation: i64, text: String) {
         // A stopped actor has no turn to count it for.
-        let _sent = self.tx.send(Command::Spoke(conversation)).await;
+        let _sent = self
+            .tx
+            .send(Command::Words(Words::Spoke(conversation, text)))
+            .await;
+    }
+
+    /// The call of `tool` was refused or went another way, `why`: Chef reads it before its
+    /// turn ends (D-156).
+    async fn must_read(&self, tool: String, why: String) {
+        // A stopped actor has no turn.
+        let _sent = self
+            .tx
+            .send(Command::Words(Words::MustRead(tool, why)))
+            .await;
+    }
+
+    /// What Chef may not have read yet of a call that went another way; told once.
+    async fn unread(&self) -> Option<String> {
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(Command::Words(Words::Unread(reply)))
+            .await
+            .ok()?;
+        rx.await.ok().flatten()
+    }
+
+    /// Whether Chef's turn may end with the call under way, which decided the request
+    /// `decided`: nothing else waits for Chef (D-156).
+    async fn ends(&self, decided: Option<i64>) -> bool {
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(Command::Words(Words::Ends(decided, reply)))
+            .await
+            .is_ok()
+            && rx.await.unwrap_or(false)
     }
 
     /// Chef checks before its next turn which agent it should work on (`chef/set`).

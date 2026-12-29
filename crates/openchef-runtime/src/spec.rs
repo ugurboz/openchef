@@ -67,7 +67,7 @@ pub struct SessionSpec {
     /// connectors, skills, settings and its web tools (Chef, D-133). A repository's own
     /// settings, hooks and servers stay out, and every command, edit and connector call
     /// still reaches the approver. Claude only.
-    pub own_setup: bool,
+    pub own_setup: Option<OwnSetup>,
     /// The complete child environment (never inherited implicitly).
     pub env: Vec<(String, String)>,
     /// Decides permission requests and answers questions.
@@ -85,6 +85,24 @@ pub struct SessionSpec {
     /// decides each request (Chef reads its tasks' worktrees, #509). Claude passes
     /// them as `--add-dir`; the other CLIs do not confine their tools to `dir`.
     pub read_dirs: Vec<std::path::PathBuf>,
+}
+
+/// What a session with the user's own setup of the CLI gets besides it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OwnSetup {
+    /// Runs after some of the session's tools, and may end the turn there (D-156).
+    pub after: Option<ToolHook>,
+}
+
+/// A program the CLI runs after each call of `tools`; it reads the call on stdin.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolHook {
+    /// The tools, as the CLI names them.
+    pub tools: Vec<String>,
+    /// The program.
+    pub command: PathBuf,
+    /// Its arguments.
+    pub args: Vec<String>,
 }
 
 impl fmt::Debug for SessionSpec {
