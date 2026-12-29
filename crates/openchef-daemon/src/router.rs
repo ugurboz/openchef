@@ -983,10 +983,12 @@ impl QuotaRouter {
             }
             refused.extend(r);
             if !c.excluded
-                && let Some(home) = self.kept_home(task, a)
+                && let Some(why) = self
+                    .kept_home(task, a)
+                    .or_else(|| self.refused_pick(task, a, now))
             {
                 c.excluded = true;
-                refused.push(home);
+                refused.push(why);
             }
             cands.push(c);
         }
@@ -1025,7 +1027,7 @@ impl QuotaRouter {
             self.choose(req, &cands, counters, |a| {
                 self.with_task_model(task, a.clone()).model
             })
-            .map_err(|e| no_agent(e.to_string(), &refused, quota_bound(&cands)))?
+            .map_err(|(e, waits)| no_agent(e.to_string(), &refused, waits))?
             .agent
         };
         let Some(a) = self.agents.iter().find(|a| a.name == pick) else {
@@ -1040,25 +1042,64 @@ impl QuotaRouter {
 
     /// [`choose`], first among the agents whose account did not just refuse a turn of the
     /// model they would run: it would refuse the next one too, and a review lost its
-    /// turn to each. When nobody else can work they are tried again.
+    /// turn to each. When another only has to finish what it does, it is waited for; when
+    /// nobody else can work they are tried again. With the error: whether waiting helps.
     fn choose(
         &self,
         req: Request,
         cands: &[Candidate],
         counters: &Mutex<Counters>,
         model: impl Fn(&Agent) -> Option<String>,
-    ) -> Result<openchef_router::Decision, openchef_router::NoCandidate> {
+    ) -> Result<openchef_router::Decision, (openchef_router::NoCandidate, bool)> {
         let now = self.quota.now();
         let refused = |c: &Candidate| {
             let agent = self.agents.iter().find(|a| a.name == c.agent);
-            let cli = self.cli_of.get(&c.agent);
-            agent
-                .zip(cli)
-                .is_some_and(|(a, cli)| self.failures.refuses(cli, model(a).as_deref(), now))
+            agent.is_some_and(|a| self.account_refuses(&a.name, model(a).as_deref(), now))
         };
         let working: Vec<Candidate> = cands.iter().filter(|c| !refused(c)).cloned().collect();
         let mut counters = counters.lock().unwrap_or_else(PoisonError::into_inner);
-        choose(req, &working, &mut counters).or_else(|_| choose(req, cands, &mut counters))
+        let no = match choose(req, &working, &mut counters) {
+            Ok(done) => return Ok(done),
+            Err(no) => no,
+        };
+        // As if they were done; no round robin moves for the question.
+        let soon: Vec<Candidate> = working
+            .into_iter()
+            .filter(|c| self.only_busy(c))
+            .map(|c| Candidate {
+                excluded: false,
+                ..c
+            })
+            .collect();
+        if choose(req, &soon, &mut Counters::default()).is_ok() {
+            return Err((no, true));
+        }
+        choose(req, cands, &mut counters).map_err(|no| (no, quota_bound(cands)))
+    }
+
+    /// Why `a`, Chef's pick for `task`, is passed over: its account just refused the model.
+    /// The work goes on elsewhere (D-108); the user's own pick is tried again.
+    fn refused_pick(&self, task: &Task, a: &Agent, now: OffsetDateTime) -> Option<Refusal> {
+        let picked = task.chef_pick && (task.agent_pin.is_some() || task.model_pin.is_some());
+        let model = self.with_task_model(task, a.clone()).model;
+        (picked && self.account_refuses(&a.name, model.as_deref(), now)).then(|| Refusal {
+            reason: format!("the account of {} just refused its model", a.name),
+            reset: None,
+        })
+    }
+
+    /// Whether the account of `agent`'s CLI refused a turn of `model` shortly before `now`.
+    fn account_refuses(&self, agent: &str, model: Option<&str>, now: OffsetDateTime) -> bool {
+        let cli = self.cli_of.get(agent);
+        cli.is_some_and(|cli| self.failures.refuses(cli, model, now))
+    }
+
+    /// Whether `c` cannot work now because its sessions are all taken, which ends soon.
+    fn only_busy(&self, c: &Candidate) -> bool {
+        let off = self
+            .agent_named(&c.agent)
+            .is_none_or(|a| self.turned_off(&a.runtime));
+        !off && c.health != Health::Exhausted && self.busy(&c.pool) >= self.capacity(&c.pool)
     }
 
     /// D-108: whether Chef's pick for `task`, refused with `no`, is spent or cannot run.
@@ -1249,12 +1290,8 @@ impl Router for QuotaRouter {
         let model = |a: &Agent| self.user_model(a).or_else(|| a.model.clone());
         let pick = self
             .choose(req, &cands, &self.review_counters, model)
-            .map_err(|e| {
-                no_agent(
-                    format!("no agent outside {avoid}: {e}"),
-                    &refused,
-                    quota_bound(&cands),
-                )
+            .map_err(|(e, waits)| {
+                no_agent(format!("no agent outside {avoid}: {e}"), &refused, waits)
             })?
             .agent;
         let Some(a) = self.agents.iter().find(|a| a.name == pick) else {
@@ -2110,6 +2147,72 @@ mod tests {
         failures.worked("codex", None);
         failures.failed("claude", None, NotInPlan, "no", NOW - time::Duration::HOUR);
         assert_eq!(names(), ["opus", "opus"], "the plan may be another one now");
+    }
+
+    /// Seen live: with the only working agent busy on another step, a team's step went to
+    /// the agent whose account had just refused its model, and stopped the task there.
+    #[test]
+    fn a_refused_agent_is_no_way_around_a_busy_one() {
+        use openchef_runtime::FailureKind::NotInPlan;
+        let mut cfg = config(Strategy::Auto);
+        for p in cfg.pools.values_mut() {
+            p.max_concurrent = 1;
+        }
+        let q = Arc::new(FakeQuota::default());
+        q.set("claude-max", 0.1, H4);
+        q.set("chatgpt", 0.1, H4);
+        let failures = crate::clis::Failures::default();
+        let r = QuotaRouter::new(&cfg, Arc::clone(&q) as Arc<dyn QuotaSource>)
+            .with_failures(failures.clone());
+        let (task, step) = work(Importance::High, None);
+        failures.failed("codex", None, NotInPlan, "no", NOW);
+        r.attempt_started(&task.id, 1, "opus");
+        let no = r.route(&task, &step, &[]).unwrap_err();
+        assert!(no.quota, "it waits for opus: {no:?}");
+        let team = openchef_core::Task {
+            agent_pin: Some("opus".into()),
+            chef_pick: true,
+            mode: openchef_core::Mode::Team,
+            ..task.clone()
+        };
+        assert!(r.route(&team, &step, &[]).is_err(), "nor for Chef's pick");
+        q.set("claude-max", 1.0, H4);
+        let name = r.route(&task, &step, &[]).unwrap().name;
+        assert_eq!(name, "gpt", "opus is spent: the account may have changed");
+    }
+
+    /// Seen live: Chef's model was refused while planning, and two steps went to it again.
+    #[test]
+    fn chefs_pick_goes_elsewhere_when_its_account_refuses_it() {
+        use openchef_runtime::FailureKind::NotInPlan;
+        let q = Arc::new(FakeQuota::default());
+        q.set("claude-max", 0.1, H4);
+        q.set("chatgpt", 0.1, H4);
+        let failures = crate::clis::Failures::default();
+        let r = QuotaRouter::new(
+            &config(Strategy::Auto),
+            Arc::clone(&q) as Arc<dyn QuotaSource>,
+        )
+        .with_failures(failures.clone());
+        let (mut task, step) = work(Importance::High, None);
+        task.model_pin = Some("codex:mini".into());
+        task.chef_pick = true;
+        let name = |task: &openchef_core::Task| r.route(task, &step, &[]).unwrap().name;
+        assert_eq!(name(&task), "gpt");
+        failures.failed("codex", Some("mini"), NotInPlan, "no", NOW);
+        assert_eq!(name(&task), "opus");
+        let (_, why) = r.stands_in(&task, &step).unwrap();
+        assert!(why.contains("the account of gpt"), "Chef is told: {why}");
+        let users = openchef_core::Task {
+            chef_pick: false,
+            ..task.clone()
+        };
+        assert_eq!(name(&users), "gpt", "the user's own pick is tried again");
+        // The same for a pinned agent.
+        failures.failed("codex", None, NotInPlan, "no", NOW);
+        task.agent_pin = Some("gpt".into());
+        task.model_pin = None;
+        assert_eq!(name(&task), "opus");
     }
 
     /// An `auto` pool in yellow or red lowers the debate it pays for (§7.5, D-040).

@@ -3782,3 +3782,19 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   without such an audit keeps the review of its `normal` steps.
 - **Consequences:** a defect in a plain step is found at the end, not before the next step
   builds on it. When nobody can audit, nobody but Chef has read that step; Chef is told so.
+
+## D-162 — An agent whose account refused its model gets no work while another can come free
+*2026-12-29 · maintainer · amends D-108*
+
+- **Context:** an account may lack a model that its CLI offers. The router passed over such an
+  agent for half an hour while another could work. Two ways round were seen live: with the
+  others busy the refused one was taken again, and Chef's pick of the refused model held. Each
+  time the step failed at once and stopped the whole task until Chef started it anew.
+- **Options:** (a) turn the CLI off after a refusal; (b) wait for a busy agent, and treat a
+  refused pick of Chef as a spent one.
+- **Challenge:** (a) takes away the CLI's other models, which may work, and needs somebody to
+  turn it on again.
+- **Decision:** (b). The user's own pick is tried again, and so is the refused agent when the
+  others are out of quota: the account may have changed.
+- **Consequences:** a step waits for a session instead of failing. After a change of the plan
+  Chef's pick of that model can stay passed over for up to half an hour.
