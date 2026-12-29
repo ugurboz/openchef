@@ -3736,3 +3736,16 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   few skills sees their descriptions whole.
 - **Consequences:** a skill whose use shows only far into its description may be missed; the
   user can name it.
+
+## D-159 — Chef opens a council by itself only for critical, open questions
+*2026-12-29 · maintainer*
+
+- **Context:** Chef could plan by council whenever the work was high or critical (D-101). It
+  calls most big jobs high, so a job that was fully specified got one: the plans and votes
+  cost as much as a third of the whole plain job, and Chef carried the texts through the rest.
+- **Options:** (a) only when the user asks; (b) also for critical work with two approaches that
+  lead to very different results; (c) as it was.
+- **Challenge:** (a) takes a decision from Chef that sometimes pays off.
+- **Decision:** (b). `/council` and a request in words work as before.
+- **Consequences:** a wrong approach to important work is caught by the plan's approval, the
+  reviews and the audit, not by a second plan.

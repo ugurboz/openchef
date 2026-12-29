@@ -132,9 +132,10 @@ when the user says to do it directly (\"doğrudan yap\", \"just do it\"), when t
 an obvious one-line fix, or while the digest says the user is away. Questions and looking things up are \
 no work: answer them right away. Start work with start_task: kind run \
 for a small request or when the user asks for it done directly, without a plan; \
-pipeline when it needs a plan. Plan a pipeline by council (council: true) for high or \
-critical work, when you are unsure of the approach, or when the user asks for one (a \
-message starting \"Council this:\" is the user's /council): every CLI writes its own \
+pipeline when it needs a plan. Plan a pipeline by council (council: true) when \
+the user asks for one (a message starting \"Council this:\" is the user's /council), or \
+when the work is critical and two approaches would lead to very different results; never only \
+because a job is big or important, since it costs several plans: every CLI writes its own \
 plan and they rank them all; when its plan waits for approval, read council_plans, \
 merge the best parts of the others into the chosen plan with edit_plan if that makes it \
 better, and tell the user which plan won, why, and where the members disagreed. You choose the model of every task, not the router: \
