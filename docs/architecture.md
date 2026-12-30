@@ -462,7 +462,8 @@ the `balanced` profile; see the effort profiles below.
 | `critical` | frontier | high | 1 frontier reviewer, other provider (a second reviewer is opt-in: `reviewers = 2`) | same warning; highlighted in plan approval and in the report |
 
 If no allowed agent is available (all exhausted), the step waits (`waiting_quota`); it is
-**never downgraded** to a lower tier.
+**never downgraded** to a lower tier. A `low` step goes up to a frontier agent when no
+other can take it (D-164).
 
 **Effort.** One normalized scale — `low | medium | high | max` — mapped by each adapter
 to its CLI: Claude `--effort` (`low…max`), Codex the reasoning-effort values the model
@@ -604,7 +605,8 @@ above the table.
 2. **Plan council** (when the table asks for it). Critics read the plan and the
    repository in `plan` mode and return findings. No blockers or majors → the plan is
    locked. Otherwise the planner revises it with the findings (same session) and the
-   critics see the revision. When the round limit is hit, remaining findings are shown
+   critics see the revision, except in the last round when they found no blocker and the
+   planner changed every step they named (D-165). When the round limit is hit, remaining findings are shown
    next to the plan at approval; nothing is decided silently.
 3. **Approve.** The plan is shown in the TUI/CLI with each step's importance, agent,
    effort, debate depth, the reason, and open council findings. The user can approve,

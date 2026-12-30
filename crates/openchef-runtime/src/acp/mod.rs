@@ -152,8 +152,8 @@ impl Cli {
         }
     }
 
-    /// The failure for an answer that says the account cannot be used yet, if `text`
-    /// is one: agy's account needs a check (auth), Cursor's plan lacks the model.
+    /// The failure for an answer that says the CLI cannot work, if `text` is one: agy's
+    /// account needs a check (auth), Cursor's plan lacks the model.
     pub(crate) fn account_problem(&self, text: &str) -> Option<(FailureKind, String)> {
         match self {
             Self::Agy(_) => agy::account_problem(text).map(|m| (FailureKind::Auth, m)),
@@ -171,6 +171,15 @@ impl Cli {
             Self::Agy(_) | Self::OpenCode(_) => WindowsShell::PowerShell,
             Self::Cursor(_) | Self::CursorDated(_) => WindowsShell::Unknown,
             Self::Generic(o) => o.shell,
+        }
+    }
+
+    /// The failure for an answer that is only agy's note of an error in its session, also
+    /// after the turn used tools.
+    pub(crate) fn session_problem(&self, text: &str) -> Option<(FailureKind, String)> {
+        match self {
+            Self::Agy(_) => agy::session_problem(text).map(|m| (FailureKind::Crashed, m)),
+            Self::CursorDated(_) | Self::OpenCode(_) | Self::Cursor(_) | Self::Generic(_) => None,
         }
     }
 

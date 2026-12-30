@@ -324,6 +324,19 @@ impl Fake {
                 self.chunk("\n⚠ Verification Required\n");
                 self.done(id, "end_turn");
             }
+            "nomodel" => {
+                // agy 1.6.5 in a session it opened without a model list.
+                self.chunk("\n⚠ failed to construct executor: plan model not specified; you must specify a valid model\n");
+                self.done(id, "end_turn");
+            }
+            "notfound" => {
+                // agy 1.6.5 when its service refuses a request in the middle of a turn.
+                for status in ["in_progress", "completed"] {
+                    self.update(json!({"sessionUpdate": "tool_call", "toolCallId": "n1", "name": "view_file", "kind": "read", "title": "a.txt", "status": status, "rawInput": {}}));
+                }
+                self.chunk("\n⚠ NOT_FOUND (code 404): Requested entity was not found.\n");
+                self.done(id, "end_turn");
+            }
             _ => {
                 self.chunk(&format!("unknown {text}"));
                 self.done(id, "end_turn");

@@ -41,6 +41,8 @@ pub struct NoAgent {
     pub reason: String,
     /// Agents that fit exist, but quota (admission or a cooldown) refuses them all.
     pub quota: bool,
+    /// One that fits has quota and only has to finish what it does (D-167).
+    pub busy: bool,
 }
 
 /// Picks the agent for an attempt at a step. `exclude` lists pools that must not be
@@ -96,8 +98,13 @@ pub trait Router: Send + Sync {
             resume_at: None,
             reason: format!("no {runtime} agent can be picked for task {}", task.id),
             quota: false,
+            busy: false,
         })
     }
+
+    /// The work of `attempt` is `reviewed` now, so its open session does nothing, or no
+    /// longer (D-168).
+    fn under_review(&self, _attempt: i64, _reviewed: bool) {}
 
     /// An agent independent of the work it judges (reviewer, plan critic, arbiter,
     /// §7.5): its runtime is none of `avoid.runtimes` and its pool none of
@@ -116,6 +123,7 @@ pub trait Router: Send + Sync {
             resume_at: None,
             reason: format!("no agent outside {avoid} is configured"),
             quota: false,
+            busy: false,
         })
     }
 
@@ -214,6 +222,7 @@ impl Router for Ordered {
         Err(NoAgent {
             resume_at: earliest,
             quota: earliest.is_some(),
+            busy: false,
             reason,
         })
     }
@@ -237,6 +246,7 @@ impl Router for Ordered {
                 resume_at: None,
                 reason: format!("no {runtime} agent is configured"),
                 quota: false,
+                busy: false,
             });
         }
         only.route(task, step, &[]).map_err(|e| NoAgent {
@@ -265,6 +275,7 @@ impl Router for Ordered {
                 None => format!("no agent outside {avoid} is available"),
             },
             quota: cooling.is_some(),
+            busy: false,
         })
     }
 }

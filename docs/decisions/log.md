@@ -3848,3 +3848,102 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   start, if no file changed and another can take it within minutes.
 - **Consequences:** a step waits for a session instead of failing. After a change of the plan
   Chef's pick of that model can stay passed over for up to half an hour.
+
+## D-163 — A Claude worker keeps its cache for five minutes
+*2026-12-29 · maintainer*
+
+- **Context:** on a subscription Claude Code writes the cache of a main conversation for an
+  hour, at 2 times the price of input; the five minutes its own subagents get cost 1.25 times.
+  Our workers are subagents, but each opens as a main conversation. Counted again over 122
+  worker sessions of the live jobs, 2 of 853 steps came more than five minutes after the last
+  one, and five minutes would have cost 20 % less.
+- **Options:** (a) five minutes for workers; (b) for Chef too; (c) as before.
+- **Challenge:** a worker that waits long, for an approval or a slow test, writes its context
+  again. (b) looked 14 % cheaper in the same jobs, but nobody talked to Chef in them: a user
+  who answers after ten minutes would pay for the whole conversation again.
+- **Decision:** (a). A user who sets `CLAUDE_CODE_PROMPT_CACHE_TTL` keeps their choice.
+- **Consequences:** the model reads the same, so the work does not change. The price list
+  is that of the API; Anthropic does not say how a subscription counts the two.
+
+## D-164 — Small work does not wait beside a free strong agent
+*2026-12-29 · maintainer · amends D-064*
+
+- **Context:** seen live: a step of low importance waited for a quota without end. OpenCode's
+  account had refused its model, Gemini was free but a frontier agent, and Claude's only place
+  was taken by Chef's own session, which never leaves it.
+- **Options:** (a) Chef starts small work as `normal`; (b) low work goes up when no fast or
+  standard agent can take it, and Chef's session does not fill a pool of one.
+- **Challenge:** (b) spends a strong model on small work. It runs at low effort, and only when
+  the alternative is to wait. A user who set `max_concurrent = 1` gets Chef and one worker
+  there; the reserve and `spare_below` still keep Chef's share.
+- **Decision:** (b). Work is still never given to a weaker tier than its importance allows.
+- **Consequences:** a busy fast agent is not waited for when a frontier agent is free.
+
+## D-165 — The critics do not read a revision that answers them
+*2026-12-29 · maintainer · amends D-039, D-040*
+
+- **Context:** the critics of a plan of high importance read it, the planner revises it, and
+  they read the revision. In 14 live critiques that second reading never held a finding up and
+  added one nit. In the one job where it was counted it cost 56,000 tokens, on another
+  subscription or on Claude's.
+- **Options:** (a) one round for `high`; (b) leave the last round out when the revision plainly
+  answers the findings; (c) as before.
+- **Challenge:** the planner may keep the plan where it disagrees, and (a) would hide that.
+  With (b) it can change a step and still miss the point.
+- **Decision:** (b): no blocker was found, and the prompt, files, order or check of every step
+  a finding names is another one now. Anything else is read again, and `critical` work still
+  has its second round.
+- **Consequences:** such findings count as fixed on the planner's word. The step's review and
+  the audit still read the work itself.
+
+## D-166 — A judge's broken session is replaced once, and Chef spares its own pool first
+*2026-12-29 · maintainer · amends D-149*
+
+- **Context:** the big job ran again with everything since D-149. agy's service answered a
+  reviewer twice with `NOT_FOUND (code 404)`; OpenChef took that for an invalid review and,
+  with no third provider, committed an important step unreviewed. The job also used twice as
+  much of the Claude account as the run before: Chef gave the plan and the hard steps to
+  Opus, on its own pool, while Gemini had quota.
+- **Options for the review:** (a) the next provider only; (b) once more in a new session,
+  then the next provider. **For the pool:** (c) the router lowers Chef's pool; (d) Chef's
+  instructions say it where the model is chosen.
+- **Challenge:** (b) spends a second turn on a session that may break again. (c) would also
+  hold back work the user pinned to Claude, and guess what Chef will still need.
+- **Decision:** (b) for reviewers, critics, council members, arbiters and auditors, only when
+  the session itself failed. (d): a strong model of another CLI with quota comes before one
+  of Chef's own, and the prompt names a CLI for a part only when the user did.
+- **Consequences:** a job needs at least two providers with quota to profit. More of the work
+  goes to the other subscriptions; its quality has to be watched in the reviews.
+
+## D-167 — A step waits for a reviewer that is only busy
+*2026-12-29 · maintainer · amends D-038, D-150*
+
+- **Context:** in team mode two critical steps of one job ended while Claude had both its
+  sessions in use, one of them Chef's own. Their reviews were skipped "for quota" and the
+  work was committed unread; the finished program then failed under parallel sales. Two
+  earlier jobs had lost reviews in the same way.
+- **Options:** (a) wait for a session, for a limited time; (b) let reviewers go over
+  `max_concurrent`; (c) leave it to the final audit.
+- **Challenge:** a step keeps its own session open during its review, so two steps can wait
+  for each other's CLI. (b) breaks a limit the user set. (c) reads the whole change at once
+  and did not find this defect.
+- **Decision:** (a): up to five minutes, for reviews and the audit, and only when a fitting
+  agent has quota and just has to finish. Chef's session, idle while workers run, takes no
+  place when a reviewer is looked for; Chef itself was never held back by the limit (D-062).
+- **Consequences:** a job can take a few minutes longer. A pool can run one session more than
+  its limit while Chef speaks and a reviewer reads.
+
+## D-168 — A session whose work is being reviewed takes no reviewer's place
+*2026-12-29 · maintainer · amends D-167*
+
+- **Context:** a step keeps its session open during its review, for the fixes. In team mode
+  a step on Claude can wait for a Gemini reviewer while the step on Gemini waits for a
+  Claude one, each holding the last session of its pool. With D-167 both waited five minutes
+  and were then committed unread.
+- **Options:** (a) close the session and resume it for a fix; (b) do not count it when a
+  reviewer is looked for; (c) do not count it at all.
+- **Challenge:** (a) costs a resume in every review that finds something. With (c) a new step
+  takes the place, and the fix then runs beside it for minutes.
+- **Decision:** (b). Every session that still counts is at work and ends, so no two steps
+  wait for each other.
+- **Consequences:** a pool can run a reviewer beside a fix for a short time.

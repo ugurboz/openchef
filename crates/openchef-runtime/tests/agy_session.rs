@@ -672,6 +672,17 @@ async fn quota_and_refusal() {
     must_fail(&text_turn(&mut s, "refuse").await, FailureKind::Unknown);
     let f = must_fail(&text_turn(&mut s, "unverified").await, FailureKind::Auth);
     assert!(f.message.contains("verification"), "{}", f.message);
+    // Its own error is no answer: not repaired as bad JSON, not taken for finished work.
+    for (text, says) in [("nomodel", "model not specified"), ("notfound", "code 404")] {
+        let asked = TurnInput {
+            text: text.into(),
+            output_schema: Some(json!({"type": "object"})),
+        };
+        let before = h.requests("session/prompt").len();
+        let f = must_fail(&turn(&mut s, asked).await.0, FailureKind::Crashed);
+        assert!(f.message.contains(says), "{}", f.message);
+        assert_eq!(h.requests("session/prompt").len(), before + 1, "asked once");
+    }
     must_complete(&text_turn(&mut s, "ok").await, "Hello"); // the session survives both
     s.close().await.unwrap();
 }

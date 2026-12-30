@@ -66,9 +66,9 @@ pub(crate) struct QuotaRouter {
     /// for the daemon's life; `None` lets the router choose. A small leaf value, never
     /// held across `.await` (D-030).
     chef_runtime: Mutex<Option<String>>,
-    /// Running attempts with their task and pool, for `max_concurrent` (D-064). A
-    /// small leaf value, never held across `.await` (D-030).
-    running: Mutex<HashMap<i64, (TaskId, String)>>,
+    /// Running attempts, for `max_concurrent` (D-064). A small leaf value, never held
+    /// across `.await` (D-030).
+    running: Mutex<HashMap<i64, Running>>,
     /// `cursor-agent` is Cursor CLI here, which never asks before it edits (D-107).
     cursor_cli: bool,
     /// The turns the CLIs' accounts refused, and each agent's CLI.
@@ -96,6 +96,27 @@ impl std::fmt::Debug for QuotaRouter {
 struct Refusal {
     reason: String,
     reset: Option<OffsetDateTime>,
+}
+
+/// A running attempt.
+struct Running {
+    task: TaskId,
+    pool: String,
+    /// Its work is being reviewed: the session is open and does nothing.
+    idle: bool,
+}
+
+/// What an agent is wanted for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Seat {
+    /// A step of a task.
+    Work,
+    /// A review of one: sessions that do nothing take no place there, Chef's (D-167) and
+    /// those whose own work is being reviewed (D-168).
+    Judge,
+    /// Chef itself, which may use the reserve kept for it and is never refused for
+    /// capacity: it must always be able to work (D-062).
+    Chef,
 }
 
 /// How [`QuotaRouter::chef`] ranks: a model the user chose for Chef, then the tier.
@@ -164,7 +185,14 @@ impl QuotaRouter {
                 self.running
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
-                    .insert(attempt, (task.clone(), a.pool.clone())),
+                    .insert(
+                        attempt,
+                        Running {
+                            task: task.clone(),
+                            pool: a.pool.clone(),
+                            idle: false,
+                        },
+                    ),
             );
         }
     }
@@ -175,7 +203,7 @@ impl QuotaRouter {
         self.running
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .retain(|_, (t, _)| t != task);
+            .retain(|_, r| r.task != *task);
     }
 
     /// `attempt` ended: its slot is free.
@@ -188,24 +216,39 @@ impl QuotaRouter {
         );
     }
 
-    /// Sessions on `pool` now: running attempts, and Chef's when it works there.
+    /// Sessions on `pool` now: running attempts, and Chef's when it works there. In a
+    /// pool of one Chef's does not count: no worker could ever start there (D-164).
     pub(crate) fn busy(&self, pool: &str) -> u32 {
-        let attempts = self
-            .running
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .values()
-            .filter(|(_, p)| p == pool)
-            .count();
         let chef = self
             .chef_pool
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .as_deref()
-            == Some(pool);
-        u32::try_from(attempts)
-            .unwrap_or(u32::MAX)
+            == Some(pool)
+            && self.capacity(pool) > 1;
+        self.attempts_on(pool, |_| true)
             .saturating_add(u32::from(chef))
+    }
+
+    /// The running attempts on `pool` that `counts`.
+    fn attempts_on(&self, pool: &str, counts: impl Fn(&Running) -> bool) -> u32 {
+        let running = self.running.lock().unwrap_or_else(PoisonError::into_inner);
+        let here = running
+            .values()
+            .filter(|r| r.pool == pool && counts(r))
+            .count();
+        u32::try_from(here).unwrap_or(u32::MAX)
+    }
+
+    /// Whether what is left of `pool`, as `state` says, is kept for Chef.
+    fn reserved(&self, pool: &str, state: &openchef_quota::State, now: OffsetDateTime) -> bool {
+        let chef = self
+            .chef_pool
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        !state.windows.is_empty()
+            && chef.as_deref() == Some(pool)
+            && headroom(state, now).0 <= self.config().chef.reserve
     }
 
     /// How much a worker on `pool` counts against the others now (D-065): 1 off Chef's
@@ -508,7 +551,7 @@ impl QuotaRouter {
             {
                 continue;
             }
-            let (c, r) = self.candidate(a, &view, now, &[], true);
+            let (c, r) = self.candidate(a, &view, now, &[], Seat::Chef);
             refused.extend(r);
             let rank = (pin.as_ref().is_some_and(|p| p.model.is_some()), c.tier);
             if c.excluded || best.as_ref().is_some_and(|(b, _, _)| *b >= rank) {
@@ -555,7 +598,7 @@ impl QuotaRouter {
                 .column(a, &models)
                 .and_then(|c| models.pin(c, openchef_config::Target::Chef))
                 .cloned();
-            let (c, r) = self.candidate(a, &view, now, &exclude, true);
+            let (c, r) = self.candidate(a, &view, now, &exclude, Seat::Chef);
             refused.extend(r);
             if c.excluded || c.tier < openchef_core::Tier::Standard {
                 continue;
@@ -587,7 +630,7 @@ impl QuotaRouter {
     pub(crate) fn chef_cheaper(&self, current: &Agent) -> Option<Agent> {
         let view = self.quota.view();
         let now = self.quota.now();
-        let tier_of = |a: &Agent| self.candidate(a, &view, now, &[], true).0;
+        let tier_of = |a: &Agent| self.candidate(a, &view, now, &[], Seat::Chef).0;
         let own = self.agents.iter().find(|a| a.name == current.name)?;
         let ceiling = tier_of(own).tier;
         let mut best: Option<(openchef_core::Tier, &Agent)> = None;
@@ -716,29 +759,24 @@ impl QuotaRouter {
             .is_some_and(|m| a.model.as_deref().is_some_and(|own| own != m))
     }
 
-    /// `for_chef`: Chef's own pick, which may use the reserve kept for it.
     fn candidate(
         &self,
         a: &Agent,
         view: &View,
         now: OffsetDateTime,
         exclude: &[String],
-        for_chef: bool,
+        seat: Seat,
     ) -> (Candidate, Option<Refusal>) {
         let state = view.state(&a.pool, now);
         let (health, reset) = view.health(&a.pool, now);
-        let reserved = !for_chef
-            && !state.windows.is_empty()
-            && self
-                .chef_pool
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .as_deref()
-                == Some(a.pool.as_str())
-            && headroom(&state, now).0 <= self.config().chef.reserve;
-        // Chef is never refused for capacity: it must always be able to work (D-062).
-        let (busy, cap) = (self.busy(&a.pool), self.capacity(&a.pool));
-        let full = !for_chef && busy >= cap;
+        let reserved = seat != Seat::Chef && self.reserved(&a.pool, &state, now);
+        let cap = self.capacity(&a.pool);
+        let busy = match seat {
+            Seat::Work => self.busy(&a.pool),
+            Seat::Judge => self.attempts_on(&a.pool, |r| !r.idle),
+            Seat::Chef => 0,
+        };
+        let full = seat != Seat::Chef && busy >= cap;
         let refusal = if self.turned_off(&a.runtime) {
             Some(TURNED_OFF.to_owned())
         } else if exclude.contains(&a.pool) {
@@ -796,7 +834,7 @@ impl QuotaRouter {
             reset,
         });
         let mut cand = cand;
-        if !for_chef {
+        if seat != Seat::Chef {
             // Workers leave Chef's pool gradually before the reserve closes it (D-065).
             cand.headroom *= self.spare_factor(&a.pool);
         }
@@ -860,6 +898,7 @@ fn no_agent(reason: String, refused: &[Refusal], quota: bool) -> NoAgent {
         resume_at,
         reason,
         quota,
+        busy: false,
     }
 }
 
@@ -977,7 +1016,7 @@ impl QuotaRouter {
             if task.agent_pin.is_none() && self.pinned_away(a, &models) {
                 continue;
             }
-            let (mut c, r) = self.candidate(a, &view, now, exclude, false);
+            let (mut c, r) = self.candidate(a, &view, now, exclude, Seat::Work);
             if let Some((tracks, work)) = &record {
                 c.track = tracks.factor(&a.name, *work);
             }
@@ -1027,7 +1066,10 @@ impl QuotaRouter {
             self.choose(req, &cands, counters, |a| {
                 self.with_task_model(task, a.clone()).model
             })
-            .map_err(|(e, waits)| no_agent(e.to_string(), &refused, waits))?
+            .map_err(|(e, waits, busy)| NoAgent {
+                busy,
+                ..no_agent(e.to_string(), &refused, waits)
+            })?
             .agent
         };
         let Some(a) = self.agents.iter().find(|a| a.name == pick) else {
@@ -1043,14 +1085,15 @@ impl QuotaRouter {
     /// [`choose`], first among the agents whose account did not just refuse a turn of the
     /// model they would run: it would refuse the next one too, and a review lost its
     /// turn to each. When another only has to finish what it does, it is waited for; when
-    /// nobody else can work they are tried again. With the error: whether waiting helps.
+    /// nobody else can work they are tried again. With the error: whether waiting helps, and
+    /// whether it is only for a busy agent.
     fn choose(
         &self,
         req: Request,
         cands: &[Candidate],
         counters: &Mutex<Counters>,
         model: impl Fn(&Agent) -> Option<String>,
-    ) -> Result<openchef_router::Decision, (openchef_router::NoCandidate, bool)> {
+    ) -> Result<openchef_router::Decision, (openchef_router::NoCandidate, bool, bool)> {
         let now = self.quota.now();
         let refused = |c: &Candidate| {
             let agent = self.agents.iter().find(|a| a.name == c.agent);
@@ -1072,9 +1115,9 @@ impl QuotaRouter {
             })
             .collect();
         if choose(req, &soon, &mut Counters::default()).is_ok() {
-            return Err((no, true));
+            return Err((no, true, true));
         }
-        choose(req, cands, &mut counters).map_err(|no| (no, quota_bound(cands)))
+        choose(req, cands, &mut counters).map_err(|no| (no, quota_bound(cands), false))
     }
 
     /// Why `a`, Chef's pick for `task`, is passed over: its account just refused the model.
@@ -1099,7 +1142,10 @@ impl QuotaRouter {
         let off = self
             .agent_named(&c.agent)
             .is_none_or(|a| self.turned_off(&a.runtime));
-        !off && c.health != Health::Exhausted && self.busy(&c.pool) >= self.capacity(&c.pool)
+        let now = self.quota.now();
+        !off && c.health != Health::Exhausted
+            && !self.reserved(&c.pool, &self.quota.view().state(&c.pool, now), now)
+            && self.busy(&c.pool) >= self.capacity(&c.pool)
     }
 
     /// D-108: whether Chef's pick for `task`, refused with `no`, is spent or cannot run.
@@ -1239,7 +1285,8 @@ impl Router for QuotaRouter {
         if let Some(why) = self.lacks(task, name) {
             return Err(why);
         }
-        let (_, refused) = self.candidate(&a, &self.quota.view(), self.quota.now(), &[], false);
+        let (_, refused) =
+            self.candidate(&a, &self.quota.view(), self.quota.now(), &[], Seat::Work);
         match refused.or_else(|| self.kept_home(task, &a)) {
             Some(r) => Err(r.reason),
             None => Ok(self.with_task_model(task, a)),
@@ -1255,6 +1302,13 @@ impl Router for QuotaRouter {
         matches!(health, Health::Yellow | Health::Red).then(|| format!("pool {pool} is {health}"))
     }
 
+    fn under_review(&self, attempt: i64, reviewed: bool) {
+        let mut running = self.running.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(r) = running.get_mut(&attempt) {
+            r.idle = reviewed;
+        }
+    }
+
     fn route_independent(&self, task: &Task, step: &Step, avoid: &Avoid) -> Result<Agent, NoAgent> {
         let importance = step.importance.at_least(task.importance);
         let now = self.quota.now();
@@ -1267,7 +1321,7 @@ impl Router for QuotaRouter {
                 && !avoid.pools.contains(&a.pool)
                 && !self.pinned_away(a, &models)
         }) {
-            let (mut c, r) = self.candidate(a, &view, now, &[], false);
+            let (mut c, r) = self.candidate(a, &view, now, &[], Seat::Judge);
             refused.extend(r);
             if !c.excluded
                 && let Some(home) = self.kept_home(task, a)
@@ -1290,8 +1344,9 @@ impl Router for QuotaRouter {
         let model = |a: &Agent| self.user_model(a).or_else(|| a.model.clone());
         let pick = self
             .choose(req, &cands, &self.review_counters, model)
-            .map_err(|(e, waits)| {
-                no_agent(format!("no agent outside {avoid}: {e}"), &refused, waits)
+            .map_err(|(e, waits, busy)| NoAgent {
+                busy,
+                ..no_agent(format!("no agent outside {avoid}: {e}"), &refused, waits)
             })?
             .agent;
         let Some(a) = self.agents.iter().find(|a| a.name == pick) else {
@@ -2446,9 +2501,57 @@ mod tests {
         assert!(r.chef().is_ok(), "Chef is never refused for capacity");
         r.attempt_ended(1);
         assert_eq!(worker().unwrap().pool, first.pool, "a slot freed");
-        // Chef's session counts on its pool.
+        // D-164: where Chef works in a pool of one, a worker still finds a place.
         r.set_chef_pool(Some(first.pool.clone()));
-        assert!(worker().is_err(), "Chef's session fills the last slot");
+        assert_eq!(worker().unwrap().pool, first.pool);
+        r.attempt_started(&task, 3, &first.name);
+        assert!(worker().is_err(), "one worker, not two");
+        r.attempt_ended(3);
+        for p in cfg.pools.values_mut() {
+            p.max_concurrent = 2;
+        }
+        r.set_config(cfg);
+        assert_eq!(r.busy(&first.pool), 1, "else Chef's session counts");
+    }
+
+    /// D-167: Chef's session takes no reviewer's place, and a full pool says that it is
+    /// only busy, unless what is left of it is Chef's.
+    #[test]
+    fn a_reviewer_waits_only_for_a_busy_pool() {
+        let mut cfg = config(Strategy::Ordered);
+        for p in cfg.pools.values_mut() {
+            p.max_concurrent = 2;
+        }
+        let q = Arc::new(FakeQuota::default());
+        q.set("claude-max", 0.1, H4);
+        let r = QuotaRouter::new(&cfg, Arc::clone(&q) as Arc<dyn QuotaSource>);
+        r.set_chef_pool(Some("claude-max".into()));
+        let (task, step) = work(Importance::Normal, None);
+        let avoid = openchef_engine::Avoid {
+            runtimes: Vec::new(),
+            pools: cfg
+                .pools
+                .keys()
+                .filter(|p| *p != "claude-max")
+                .cloned()
+                .collect(),
+        };
+        let review = || r.route_independent(&task, &step, &avoid);
+        let name = review().unwrap().name;
+        r.attempt_started(&task.id, 1, &name);
+        assert_eq!(r.busy("claude-max"), 2, "Chef's and the worker's");
+        assert!(review().is_ok());
+        r.attempt_started(&task.id, 2, &name);
+        let no = review().unwrap_err();
+        assert!(no.busy && no.quota, "{no}");
+        // D-168: two steps on two CLIs do not wait for each other's session.
+        r.under_review(2, true);
+        assert!(review().is_ok(), "a session under review does nothing");
+        assert_eq!(r.busy("claude-max"), 3, "no worker takes its place");
+        r.under_review(2, false);
+        assert!(review().is_err());
+        q.set("claude-max", 0.99, H4);
+        assert!(!review().unwrap_err().busy, "the rest is Chef's");
     }
 
     /// D-071: a reloaded configuration applies to the next routing decision: a raised

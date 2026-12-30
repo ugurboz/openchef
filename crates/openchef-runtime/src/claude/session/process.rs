@@ -345,6 +345,9 @@ const CONNECT_MS: &str = "15000";
 /// With their first words the right one is still found; with names alone it was not.
 const SKILL_LIST: &str = "14000";
 
+/// How long Anthropic keeps what a session read, unless the user chose (D-163).
+const CACHE_TTL: &str = "CLAUDE_CODE_PROMPT_CACHE_TTL";
+
 /// The CLI's environment: the spec's, plus the MCP tool timeout Claude reads from
 /// `MCP_TOOL_TIMEOUT` (milliseconds) when OpenChef's server needs a longer one, and the
 /// switches for the `PowerShell` tool. Without the first, Claude turns that tool off as soon
@@ -374,6 +377,10 @@ pub(super) fn process_env(spec: &SessionSpec, powershell: bool) -> Vec<(String, 
         spec.own_setup
             .is_some()
             .then(|| ("SLASH_COMMAND_TOOL_CHAR_BUDGET", SKILL_LIST.to_owned())),
+        // A worker's steps follow each other within minutes, so it takes the cheaper cache,
+        // as Claude's own subagents do; Chef waits for people and keeps the hour (D-163).
+        (spec.own_setup.is_none() && !spec.env.iter().any(|(k, _)| k == CACHE_TTL))
+            .then(|| (CACHE_TTL, "5m".to_owned())),
     ];
     let mut env = spec.env.clone();
     for (key, value) in ours.into_iter().flatten() {
@@ -434,19 +441,38 @@ mod tests {
         );
     }
 
+    /// D-163: a worker takes the cheaper cache, and the user's own choice holds.
+    #[test]
+    fn a_workers_cache_lasts_five_minutes_unless_the_user_chose() {
+        let mut s = spec();
+        let ttl = |s: &crate::SessionSpec| {
+            let env = process_env(s, false);
+            let of = env.into_iter().filter(|(k, _)| k == super::CACHE_TTL);
+            of.map(|(_, v)| v).collect::<Vec<_>>()
+        };
+        assert_eq!(ttl(&s), ["5m"]);
+        s.env = vec![(super::CACHE_TTL.into(), "1h".into())];
+        assert_eq!(ttl(&s), ["1h"]);
+        s.env.clear();
+        s.own_setup = Some(crate::OwnSetup::default());
+        assert!(ttl(&s).is_empty(), "Chef keeps the hour");
+    }
+
     /// D-129: only a session with the `PowerShell` tool gets its switches, and they win
     /// over the user's own values.
     #[test]
     fn powershell_switches() {
         let mut s = spec();
         s.env = vec![("CLAUDE_CODE_USE_POWERSHELL_TOOL".into(), "0".into())];
-        assert_eq!(process_env(&s, false), s.env);
+        let cache = ("CLAUDE_CODE_PROMPT_CACHE_TTL".to_owned(), "5m".to_owned());
+        assert_eq!(process_env(&s, false), [s.env[0].clone(), cache.clone()]);
         let on = |k: &str| (k.to_owned(), "1".to_owned());
         assert_eq!(
             process_env(&s, true),
             [
                 on("CLAUDE_CODE_USE_POWERSHELL_TOOL"),
                 on("CLAUDE_CODE_DISABLE_WINDOWS_SHELL_LAUNCHER"),
+                cache,
             ]
         );
     }
