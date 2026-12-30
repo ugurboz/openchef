@@ -166,7 +166,12 @@ impl Sandboxes {
         if let Some(command) = self.acp.get(runtime) {
             policy.writable.extend(acp_state(command, &self.home));
             policy.readable.extend(program_folder(command, &self.home));
-            return self.confinement(&policy, with_env(env, acp_env()));
+            let mut env = with_env(env, acp_env());
+            if let Some(ask) = crate::qwen::ask_settings(runtime, &self.paths.home)? {
+                policy.readable.push(ask.dir);
+                env = with_env(env, ask.env);
+            }
+            return self.confinement(&policy, env);
         }
         let Some(cli) = cli(runtime) else {
             return Err(format!("runtime {runtime} cannot run sandboxed yet"));
@@ -535,6 +540,16 @@ mod tests {
                 "{var}"
             );
         }
+        // D-169: Qwen Code can read the rule that makes it ask, and cannot change it.
+        let rule = std::fs::canonicalize(paths.home.join("sandbox").join("qwen"))
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert!(acp.policy.readable.contains(&rule), "{:?}", acp.policy);
+        assert!(!acp.policy.writable.iter().any(|w| rule.starts_with(w)));
+        assert!(
+            acp.env
+                .iter()
+                .any(|(k, _)| k == "QWEN_CODE_SYSTEM_SETTINGS_PATH")
+        );
         assert!(s.session(&t, "fake").is_err(), "unknown CLIs fail closed");
         // D-107: Cursor CLI's settings are the task's own and new for every session; its
         // sessions stay, so one can be resumed.

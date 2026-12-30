@@ -3947,3 +3947,24 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
 - **Decision:** (b). Every session that still counts is at work and ends, so no two steps
   wait for each other.
 - **Consequences:** a pool can run a reviewer beside a fix for a short time.
+
+## D-169 — Qwen Code asks before every command
+*2026-12-30 · found by İbo · extends D-095, D-147*
+
+- **Context:** in its `default` mode Qwen Code runs a command without a
+  `session/request_permission` when its own bash parser calls it read-only. OpenChef's rules
+  never saw those commands. On Windows `cmd.exe` runs them, so `echo 'a & echo x> f.txt'`
+  wrote a file unasked, and the reading of D-147 was never used. A worker is in the sandbox,
+  which limits files but not the network; Chef on Qwen Code has no sandbox.
+- **Options:** (a) a settings file of OpenChef's with `permissions.ask = ["Bash"]`, named in
+  `QWEN_CODE_SYSTEM_SETTINGS_PATH`; (b) the same rule in Qwen's defaults file, which leaves an
+  administrator's system file in effect; (c) refuse Qwen Code on Windows.
+- **Challenge:** with (b) the user's or the project's settings can take the rule away, and an
+  agent can write both. (c) takes a working agent from the user.
+- **Decision:** (a), on every system, for workers and for Chef. The file is in OpenChef's
+  home; a confined session can read it and not write it. Without the file the session does
+  not start.
+- **Consequences:** every command of Qwen Code, its `monitor` tool too, meets the rules, and
+  the routine ones still run unasked. In plan mode only reads run. An `allow` rule in Qwen's
+  own settings no longer skips the question. A system settings file of an administrator is
+  not read in OpenChef's sessions.

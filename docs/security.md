@@ -12,6 +12,9 @@ where each choice and its reason are written down.
   what it may do without asking.
 - A few protections apply always, in every mode: the built-in invariants and your deny
   rules.
+- Qwen Code would run commands it takes for read-only without asking. OpenChef gives it a
+  settings file so that each one meets your rules first; a system settings file of your
+  administrator for Qwen Code is not read in OpenChef's sessions (D-169).
 - `--sandbox` confines files, not the network. An agent in the sandbox can still send
   data out.
 - Chef, the supervising agent, reads text that other agents wrote. Treat it as an
