@@ -21,6 +21,7 @@ use crate::agy::{self, AgyOptions};
 use crate::cursor::{self, CursorOptions};
 use crate::generic::{self, GenericOptions};
 use crate::opencode::{self, OpenCodeOptions};
+use crate::winshell::WindowsShell;
 use crate::{Error, FailureKind, McpServer, Session, SessionRef, TurnEvents, TurnInput};
 
 /// An agent CLI that speaks ACP, with its options.
@@ -160,6 +161,16 @@ impl Cli {
                 cursor::cli::account_problem(text).map(|m| (FailureKind::NotInPlan, m))
             }
             Self::OpenCode(_) | Self::Cursor(_) | Self::Generic(_) => None,
+        }
+    }
+
+    /// The shell that runs the agent's commands on Windows (D-147).
+    pub(crate) const fn shell(&self) -> WindowsShell {
+        match self {
+            // OpenCode's is set by `opencode::CONFIG`.
+            Self::Agy(_) | Self::OpenCode(_) => WindowsShell::PowerShell,
+            Self::Cursor(_) | Self::CursorDated(_) => WindowsShell::Unknown,
+            Self::Generic(o) => o.shell,
         }
     }
 

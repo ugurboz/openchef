@@ -26,6 +26,7 @@ pub mod rawlog;
 pub mod schema;
 mod spec;
 mod turn;
+mod winshell;
 
 pub use approval::{
     ApprovalRequest, Approver, ApproverError, BoxFuture, Decision, Question, RequestKind,
@@ -41,3 +42,4 @@ pub use spec::{
     ToolHook, TurnEvents, TurnInput, nearest_effort, parse_mode,
 };
 pub use turn::TurnSender;
+pub use winshell::WindowsShell;

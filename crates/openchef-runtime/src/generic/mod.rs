@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::acp::{AcpSession, Cli};
+use crate::winshell::WindowsShell;
 use crate::{Error, Runtime, SessionRef, SessionSpec};
 
 /// The runtime identifier errors and session references carry; the engine knows each
@@ -27,6 +28,8 @@ pub struct GenericOptions {
     pub interrupt_wait: Duration,
     /// How long close waits for an in-flight turn (as for Claude, D-010).
     pub close_wait: Duration,
+    /// The shell that runs its commands on Windows.
+    pub shell: WindowsShell,
 }
 
 impl GenericOptions {
@@ -39,6 +42,7 @@ impl GenericOptions {
             client_version,
             interrupt_wait: Duration::from_secs(10),
             close_wait: Duration::from_secs(3),
+            shell: WindowsShell::Unknown,
         }
     }
 }

@@ -416,9 +416,15 @@ async fn permissions_routed() {
     assert_eq!(r.denials, 1);
     let a = h.approver.list();
     assert_eq!(a.len(), 1);
+    // D-147: agy runs PowerShell on Windows.
+    let want = if cfg!(windows) {
+        "powershell.exe -Command 'go build ./...'"
+    } else {
+        "go build ./..."
+    };
     assert!(
         a[0].kind == RequestKind::Command
-            && a[0].command.as_deref() == Some("go build ./...")
+            && a[0].command.as_deref() == Some(want)
             && &a[0].session == s.session_ref(),
         "{a:?}"
     );

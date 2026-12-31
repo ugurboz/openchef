@@ -98,6 +98,10 @@ const KNOWN: &[(&str, &str)] = &[
         "for f in $(ls); do rm $f; done",
         "D-138: a loop variable can be one the commands of its body read",
     ),
+    (
+        "echo {a,b}",
+        "Rust correct: the shell makes two words of a brace list",
+    ),
 ];
 
 #[test]

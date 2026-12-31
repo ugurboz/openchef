@@ -302,7 +302,13 @@ async fn replay_cancel() {
 async fn replay_permissions() {
     let rp = replay(PermissionMode::Manual, &["m18-bypass.jsonl"]).await;
     assert_eq!(rp.requests.len(), 2, "{:?}", rp.requests);
-    assert_eq!(rp.requests[0].command.as_deref(), Some("echo a > cmd.txt"));
+    // On Windows agy runs PowerShell, and the request says so (D-147).
+    let want = if cfg!(windows) {
+        "powershell.exe -Command 'echo a > cmd.txt'"
+    } else {
+        "echo a > cmd.txt"
+    };
+    assert_eq!(rp.requests[0].command.as_deref(), Some(want));
     assert!(
         rp.requests[0]
             .description
@@ -794,9 +800,17 @@ async fn cursor_cli_calls_are_reported_with_their_input_and_outcome() {
         .iter()
         .map(|r| r.command.clone())
         .collect();
+    // Cursor CLI's shell on Windows is not known (D-147).
+    let asked = |c: &str| {
+        Some(if cfg!(windows) {
+            format!("unknown-shell -c '{c}'")
+        } else {
+            c.to_owned()
+        })
+    };
     assert_eq!(
         commands,
-        [Some("echo denied".to_owned()), Some("echo ok".to_owned())],
+        [asked("echo denied"), asked("echo ok")],
         "OpenChef's own question needs no approval"
     );
     let events = collect(&mut rx).await;

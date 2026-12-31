@@ -41,7 +41,7 @@ impl DaemonKitchen {
 }
 
 impl Kitchen for DaemonKitchen {
-    fn heard(&self, acting: Acting) {
+    fn heard(&self, acting: Option<Acting>) {
         self.tools.heard(acting);
     }
 
@@ -103,6 +103,10 @@ impl Kitchen for DaemonKitchen {
         let work = dir
             .filter(|d| d.is_dir())
             .map_or_else(|| self.dir.clone(), std::path::Path::to_path_buf);
+        let mut env = crate::env::session_env(&self.env, self.pools.get(&agent.pool));
+        if let Some(ask) = crate::qwen::ask_settings(&agent.runtime, &self.home)? {
+            env = crate::sandbox::with_env(env, ask.env);
+        }
         Ok(SessionSpec {
             dir: work,
             model: agent.model.clone(),
@@ -133,7 +137,7 @@ impl Kitchen for DaemonKitchen {
                     args: vec!["mcp".to_owned(), "turn-ends".to_owned()],
                 }),
             }),
-            env: crate::env::session_env(&self.env, self.pools.get(&agent.pool)),
+            env,
             approver: Arc::clone(&self.tools) as Arc<dyn openchef_runtime::Approver>,
             ask_user: Some(openchef_runtime::McpServer {
                 name: openchef_api::mcp::SERVER_NAME.to_owned(),

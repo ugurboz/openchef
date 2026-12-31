@@ -162,6 +162,20 @@ impl Inner {
         self.sink.publish(ev);
     }
 
+    /// Refuses the sandbox for work in a whole home or root folder: it could write
+    /// everywhere in it. A git task works in its own checkout.
+    pub(super) fn can_bound(&self, workspace: Workspace, folder: &Path) -> Result<(), Error> {
+        let home = self.engine.cfg.user_home.as_deref();
+        if workspace == Workspace::Git || !openchef_gitws::is_root(folder, home) {
+            return Ok(());
+        }
+        Err(Error::Invalid(format!(
+            "--sandbox cannot bound {}: a sandbox in a whole home or root folder could \
+             write everywhere in it",
+            folder.display()
+        )))
+    }
+
     /// Where a request works (D-049): a git repository, or a folder outside any, which
     /// gets no shadow yet; a repository without a commit has nothing to branch from and
     /// counts as a folder. A folder is refused when another active task works in it or
@@ -208,12 +222,8 @@ impl Inner {
                 own.display()
             )));
         }
-        if sandbox && openchef_gitws::is_root(&folder, cfg.user_home.as_deref()) {
-            return Err(Error::Invalid(format!(
-                "--sandbox cannot bound {}: a sandbox in a whole home or root folder could \
-                 write everywhere in it",
-                folder.display()
-            )));
+        if sandbox {
+            self.can_bound(Workspace::Folder, &folder)?;
         }
         let admission = self.folder_for(id, &folder).await?;
         Ok((Located::Folder(folder), Some(admission)))

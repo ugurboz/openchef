@@ -235,7 +235,10 @@ fn words(kind: Words, level: Level, out: &mut Parsed) -> Result<(), String> {
         }
         Words::Search => {
             let pattern_given = any(&["e", "f", "regexp", "file", "files", "type-list", "pattern"]);
-            let skip = usize::from(!pattern_given);
+            // `Select-String -Path a, b x`: the array's second file comes before the
+            // pattern, so all of them count.
+            let files_given = any(&["path", "literalpath"]);
+            let skip = usize::from(!pattern_given && !files_given);
             out.reads.extend(words.into_iter().skip(skip));
         }
         Words::GoPackages => out.reads.extend(words.into_iter().filter(|w| path_like(w))),

@@ -21,6 +21,7 @@ mod notify;
 mod policy;
 mod projects;
 pub mod quota;
+mod qwen;
 mod router;
 mod sandbox;
 mod server;

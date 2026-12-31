@@ -322,8 +322,9 @@ pub(crate) trait Kitchen: Send + Sync + 'static {
         connectors: bool,
     ) -> Result<SessionSpec, String>;
     /// Chef handles this conversation now: its agent tools act in its project (D-089).
-    /// Kitchens without agent tools ignore it.
-    fn heard(&self, _acting: Acting) {}
+    /// `None` when the work moved away from the folder of the turn that still runs: they
+    /// act nowhere. Kitchens without agent tools ignore it.
+    fn heard(&self, _acting: Option<Acting>) {}
     /// A turn begins: what Chef changes from now on is taken back on its own (D-126).
     fn turn_begins(&self) {}
     /// The turn is over, before anything else is told or started.

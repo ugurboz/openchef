@@ -278,7 +278,7 @@ impl Hands {
                 // what it may do, and people can see it tried).
                 if let (Some(task), Some(s)) = (task, self.service.get()) {
                     let tool: String = tool.chars().take(64).collect();
-                    let why: String = format!("refused: {text}")
+                    let why: String = format!("{REFUSED}{text}")
                         .chars()
                         .take(MAX_REASON)
                         .collect();
@@ -466,7 +466,7 @@ pub(super) fn tried(
         .max();
     let tries: Vec<_> = done
         .iter()
-        .filter(|c| c.tool == "retry" && !c.message.starts_with("refused: "))
+        .filter(|c| did(c, "retry"))
         .map(|c| c.at)
         .filter(|at| verified.is_none_or(|v| *at > v))
         .collect();
@@ -634,8 +634,10 @@ impl Hands {
         }
         let home = std::env::home_dir();
         let dir = crate::projects::expand(path, home.as_deref());
+        may_work_in(&dir, home.as_deref())?;
         if a.create == Some(true) && !dir.exists() {
-            make_folder(&dir, home.as_deref())?;
+            std::fs::create_dir_all(&dir)
+                .map_err(|e| format!("could not make {}: {e}", dir.display()))?;
         }
         if !dir.is_dir() {
             return Err(format!(
@@ -680,19 +682,54 @@ const NOT_YOUR_PICK: &str = "does it, not your pick";
 /// How `merge_task`'s answer begins when the work did not go in.
 const CONFLICT: &str = "conflict in";
 
-/// Makes `dir` for `set_project`, as an agent would with `mkdir -p`: never in the
-/// operating system's folders, which stay the user's (D-049).
-fn make_folder(dir: &std::path::Path, home: Option<&std::path::Path>) -> Result<(), String> {
+/// Refuses a folder `set_project` may not make the place of work, judged by where it
+/// leads: inside its own folder Chef reads and edits without asking, so the operating
+/// system's folders and the user's settings and secrets stay the user's to open (D-049).
+fn may_work_in(dir: &std::path::Path, home: Option<&std::path::Path>) -> Result<(), String> {
+    use openchef_permissions::{pathguard, system};
     if !dir.is_absolute() {
         return Err(format!("{} is not an absolute path", dir.display()));
     }
-    if openchef_permissions::system::is_system(dir, home.unwrap_or(std::path::Path::new("/"))) {
-        return Err(format!(
-            "{} is in the operating system's folders: ask the user to make it",
-            dir.display()
-        ));
+    let real = pathguard::resolve(None, dir).map_err(|e| e.to_string())?;
+    let home = home.map_or_else(
+        || std::path::PathBuf::from("/"),
+        std::path::Path::to_path_buf,
+    );
+    let home = pathguard::resolve(None, &home).unwrap_or(home);
+    let whose = if system::is_system(&real, &home) {
+        "is in the operating system's folders"
+    } else if system::is_sensitive(&real, &home)
+        // Windows keeps it below `AppData`; elsewhere it is no one's settings either.
+        && !pathguard::is_within(&std::env::temp_dir(), &real).unwrap_or(false)
+    {
+        "holds the user's settings or secrets"
+    } else {
+        return Ok(());
+    };
+    Err(format!(
+        "{} {whose}: ask the user to start `openchef` there if they want you to work in it",
+        dir.display()
+    ))
+}
+
+/// The task that resolves the conflicts of `t`: as confined and as careful as `t` was.
+pub(super) fn conflict_request(
+    t: &openchef_core::Task,
+    prompt: String,
+    verify: Option<String>,
+    sandbox: bool,
+) -> openchef_engine::service::RunRequest {
+    openchef_engine::service::RunRequest {
+        prompt,
+        dir: t.repo_root.clone(),
+        verify,
+        conversation: t.conversation,
+        base_branch: t.base_branch.clone(),
+        sandbox: sandbox || t.backend == openchef_core::Backend::Sandbox,
+        // A task that may only plan resolves nothing.
+        permissions: Some(t.permissions).filter(|p| *p != openchef_core::PermissionMode::Plan),
+        ..openchef_engine::service::RunRequest::default()
     }
-    std::fs::create_dir_all(dir).map_err(|e| format!("could not make {}: {e}", dir.display()))
 }
 
 /// The longest message Chef may say at once: a plan's explanation fits, a dump does not.
@@ -1040,21 +1077,16 @@ impl Hands {
                     .verify
                     .clone()
                     .or_else(|| steps.find_map(|st| st.verify.clone()));
+                let prompt = conflict_prompt(
+                    &id,
+                    &openchef_engine::service::title(&merged_task.prompt),
+                    merged_task.branch.as_deref().unwrap_or_default(),
+                    &changed,
+                    &files,
+                );
+                let sandbox = self.sandbox_mode().await;
                 let fix = s
-                    .run(openchef_engine::service::RunRequest {
-                        prompt: conflict_prompt(
-                            &id,
-                            &openchef_engine::service::title(&merged_task.prompt),
-                            merged_task.branch.as_deref().unwrap_or_default(),
-                            &changed,
-                            &files,
-                        ),
-                        dir: merged_task.repo_root.clone(),
-                        verify,
-                        conversation: merged_task.conversation,
-                        base_branch: merged_task.base_branch.clone(),
-                        ..openchef_engine::service::RunRequest::default()
-                    })
+                    .run(conflict_request(&merged_task, prompt, verify, sandbox))
                     .await
                     .map_err(|e| format!("{id} conflicts in {}; {e}", files.join(", ")))?;
                 resolves(s, me, &fix.id, &id).await;
@@ -1091,7 +1123,7 @@ async fn resolves(
 /// way it no longer says what was built, and their history would name a file that does not
 /// exist, so Chef writes the message.
 fn named_after_a_change(detail: &openchef_engine::service::Detail, a: &Args) -> Result<(), String> {
-    let changed = detail.chef.iter().any(|c| c.tool == "change_request");
+    let changed = detail.chef.iter().any(|c| did(c, "change_request"));
     if !changed || a.commits.as_ref().is_some_and(|c| !c.is_empty()) {
         return Ok(());
     }
@@ -1692,7 +1724,16 @@ pub(super) async fn chef_started(
 
 /// Whether these recorded Chef actions include the task's `start_task`.
 pub(super) fn started_by_chef(actions: &[openchef_store::ChefActionRow]) -> bool {
-    actions.iter().any(|c| c.tool == "start_task")
+    actions.iter().any(|c| did(c, "start_task"))
+}
+
+/// How the record of a refused call begins.
+const REFUSED: &str = "refused: ";
+
+/// Whether this record is a call of `tool` that was carried out: a refused one is
+/// recorded too, and gives Chef nothing.
+pub(super) fn did(action: &openchef_store::ChefActionRow, tool: &str) -> bool {
+    action.tool == tool && !action.message.starts_with(REFUSED)
 }
 
 /// `change_request`: what the user wants differently in work under way (D-111).

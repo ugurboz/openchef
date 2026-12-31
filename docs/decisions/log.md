@@ -3504,6 +3504,32 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   the waiting plan when no request waits, and `openchef approvals` names it.
 - **Consequences:** a request still waits behind its count and its card after a letter.
 
+## D-144 — Routine PowerShell habits, and PowerShell words that mislead the rules
+*2026-12-23 · İbo · #683 · extends D-072, D-129*
+
+- **Context:** in the live check of #681 a confined Claude on Windows sent five kinds of
+  harmless calls to Chef, each at the price of a turn. Measuring how Windows PowerShell 5.1
+  passes words also showed two ways around D-072.
+- **Decision, what is routine now:** `Format-Table` (`ft`) and `findstr` read, as
+  `Sort-Object` and `grep` do. `Set-Content` is judged as a write to the files it names,
+  as `cp` is: routine for an unattended task inside the worktree, asked otherwise.
+  `$LASTEXITCODE` may stand in what `Write-Output` and `echo` print.
+- **Not included:** `$LASTEXITCODE` anywhere else, because it is empty before the first
+  program ran and could shape a path (`.$LASTEXITCODE./x`); `findstr` with `/F`, `/G`,
+  `/D`, `/S`, an option written with `-`, or a wildcard; `cmd /c`.
+- **Words that mislead:** a script with one of these is known only at run time now.
+  - `Get-Content a.txt,'-encoding',../x` names three files, but the tables took
+    `-encoding` for a parameter and `../x` for its value. A quoted word or an array
+    element that starts with `-` is never a parameter.
+  - `rg 'x" --pre=evil "y'` reaches `rg` with the option `--pre=evil`: 5.1 does not escape
+    a `"` inside a word. It also drops empty words, and a word with white space that ends
+    in `\` swallows the next one.
+  - An unquoted `.` ends a parameter: `rg -m1./../x y` reaches `rg` as `-m1` and `./../x`,
+    and `Get-Content -Path./../x` reads the file. `--long` options stay whole.
+- **Consequences:** a cmdlet's quoted value that starts with `-` asks (`-Pattern '-foo'`),
+  except the `-Value` of `Set-Content`. A text given to `Set-Content` without `-Value` is
+  checked as a path too, so one that looks like a path outside asks.
+
 ## D-145 — The Windows sandbox is prepared before the agent starts
 *2026-12-27 · İbo · #717 · amends D-051*
 
@@ -3549,6 +3575,28 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
 - **Consequences:** an update brings the track record and the answers of the last 90 days at
   once; lessons begin with the next finished task. Words, not meaning, find a lesson: a goal
   in another language than its lessons finds few. Recall by meaning is phase 2.
+
+## D-147 — On Windows the rules know which shell an ACP agent uses
+*2026-12-28 · İbo · extends D-072, D-129, D-144*
+
+- **Context:** the rules read a command as bash. On Windows agy, OpenCode and Gemini CLI run
+  PowerShell and Qwen Code runs `cmd.exe`, so a command could hold more than the rules saw:
+  `echo \; rm b.txt` is one `echo` in bash and two commands in PowerShell, and
+  `echo 'a & del b.txt'` is two commands in cmd.
+- **Decision:** on Windows the ACP adapter hands a command on in the shell that runs it.
+  - agy, OpenCode, Gemini CLI: `powershell.exe -Command '…'`, as for Codex and Claude.
+  - Qwen Code: `cmd.exe /d /s /c '…'`. It is read as bash with every `\` kept. A command
+    with `%`, `!`, `^`, `'`, `#`, `;`, `\"`, `((`, `[[`, `&>`, a redirection to a name with
+    `,` or `=`, white space such as U+00A0, or a line break is known only at run time, so it
+    asks; deny rules still meet the commands in it.
+  - Any other ACP agent, Cursor CLI too: `unknown-shell -c '…'`, which names no program. It is
+    known before run time only when bash, cmd and PowerShell read the same commands in it.
+- **OpenCode's shell** can come from the user's configuration or from `SHELL`, which Git Bash
+  sets. OpenChef's own configuration sets `powershell` on Windows, over both.
+- **Consequences:** more commands ask on Windows, for example a redirection for agy and
+  OpenCode, and quotes with `'` for Qwen Code. The user sees the shell in the request. A check
+  from the approved plan is no longer recognised as such there, as for Claude and Codex.
+  macOS and Linux stay as they are.
 
 ## D-149 — Chef is woken only when there is something to decide
 *2026-12-28 · maintainer · amends D-046, D-063*
@@ -3899,3 +3947,24 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
 - **Decision:** (b). Every session that still counts is at work and ends, so no two steps
   wait for each other.
 - **Consequences:** a pool can run a reviewer beside a fix for a short time.
+
+## D-169 — Qwen Code asks before every command
+*2026-12-30 · found by İbo · extends D-095, D-147*
+
+- **Context:** in its `default` mode Qwen Code runs a command without a
+  `session/request_permission` when its own bash parser calls it read-only. OpenChef's rules
+  never saw those commands. On Windows `cmd.exe` runs them, so `echo 'a & echo x> f.txt'`
+  wrote a file unasked, and the reading of D-147 was never used. A worker is in the sandbox,
+  which limits files but not the network; Chef on Qwen Code has no sandbox.
+- **Options:** (a) a settings file of OpenChef's with `permissions.ask = ["Bash"]`, named in
+  `QWEN_CODE_SYSTEM_SETTINGS_PATH`; (b) the same rule in Qwen's defaults file, which leaves an
+  administrator's system file in effect; (c) refuse Qwen Code on Windows.
+- **Challenge:** with (b) the user's or the project's settings can take the rule away, and an
+  agent can write both. (c) takes a working agent from the user.
+- **Decision:** (a), on every system, for workers and for Chef. The file is in OpenChef's
+  home; a confined session can read it and not write it. Without the file the session does
+  not start.
+- **Consequences:** every command of Qwen Code, its `monitor` tool too, meets the rules, and
+  the routine ones still run unasked. In plan mode only reads run. An `allow` rule in Qwen's
+  own settings no longer skips the question. A system settings file of an administrator is
+  not read in OpenChef's sessions.

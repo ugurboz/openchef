@@ -30,5 +30,5 @@ pub use model::{
     Workspace,
 };
 pub use models::{Column, Models, Pin, Target, column};
-pub use paths::{HOME_ENV, Paths};
+pub use paths::{HOME_ENV, Paths, write_private_atomic};
 pub use raw::with_models;

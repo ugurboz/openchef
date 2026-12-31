@@ -664,6 +664,9 @@ const READ_ONLY: &[&str] = &[
     "Select-Object",
     "Measure-Object",
     "Sort-Object",
+    "Format-Table",
+    // Windows' own search tool (D-144).
+    "findstr",
 ];
 
 /// The files a simple command reads when all it does is read and print (D-056), as in
@@ -794,6 +797,7 @@ fn builtin(s: &Simple) -> Result<args::Parsed, String> {
         "git" => return git(rest),
         "find" => return find(rest),
         "sed" => return sed(rest),
+        "findstr" => return findstr(rest),
         // These only print, or only test files and strings (#486); a redirect is
         // checked as a write on its own.
         "echo" | "printf" | "command" | "test" | "[" | "true" | "false" | "exit" => {
@@ -891,12 +895,17 @@ fn git(args: &[String]) -> Result<args::Parsed, String> {
     }
     let mut out = args::Parsed::default();
     let mut options = true;
+    // `--no-index` compares files, whatever their names look like.
+    let files = rest.iter().any(|a| a == "--no-index");
+    let mut file_next = false;
     for a in rest {
+        let file = std::mem::take(&mut file_next);
         if options && a == "--" {
             options = false;
         } else if options && a.starts_with('-') && a != "-" {
             out.reads.extend(git_file_value(sub, a));
-        } else if !git_object(a) {
+            file_next = a == "--contents";
+        } else if files || file || !git_object(a) {
             out.reads.push(a.clone());
         }
     }
@@ -905,13 +914,14 @@ fn git(args: &[String]) -> Result<args::Parsed, String> {
 
 /// Whether an operand names an object in the repository (`HEAD:src/a.rs`, `:0:a.rs`)
 /// rather than a file: git reads it from its own store, never from the file system.
-/// A path that only contains a colon (`/tmp/a:b`, or `C:` on Windows) is a file.
+/// A path that only contains a colon (`/tmp/a:b`, or `C:` on Windows) is a file, and so
+/// is one that climbs (`a:b/../../x`).
 fn git_object(a: &str) -> bool {
     let Some((before, _)) = a.split_once(':') else {
         return false;
     };
     let drive = before.len() == 1 && before.bytes().all(|b| b.is_ascii_alphabetic());
-    !drive && !a.starts_with(['/', '\\', '~', '.'])
+    !drive && !a.starts_with(['/', '\\', '~', '.']) && !a.contains("..")
 }
 
 /// The file an option of a read-only git subcommand names in the same word
@@ -970,6 +980,45 @@ fn find(args: &[String]) -> Result<args::Parsed, String> {
         }
     }
     Ok(out)
+}
+
+/// `findstr [/options] strings file…` (D-144). Options stand before the strings. Missing
+/// on purpose: `/F`, `/G` and `/D`, which name files and folders of their own, and `/S`,
+/// which searches folders no word names. It expands wildcards itself, so those ask.
+fn findstr(args: &[String]) -> Result<args::Parsed, String> {
+    let mut words = args;
+    let mut pattern = false;
+    while let Some((a, rest)) = words.split_first() {
+        let Some(option) = a.strip_prefix('/') else {
+            break;
+        };
+        let option = option.to_ascii_lowercase();
+        if option.starts_with("c:") {
+            pattern = true;
+        } else if option.is_empty() || !option.chars().all(|c| "belrixvnmop".contains(c)) {
+            return Err(format!("uses option {a}"));
+        }
+        words = rest;
+    }
+    if !pattern {
+        let Some((strings, files)) = words.split_first() else {
+            return Err("searches for nothing".into());
+        };
+        if strings.starts_with('-') {
+            return Err(format!("uses option {strings}"));
+        }
+        words = files;
+    }
+    if let Some(w) = words
+        .iter()
+        .find(|w| w.starts_with(['/', '-']) || w.contains(['*', '?']))
+    {
+        return Err(format!("names {w}, which is no plain file"));
+    }
+    Ok(args::Parsed {
+        reads: words.to_vec(),
+        writes: Vec::new(),
+    })
 }
 
 /// `sed` only prints: `sed -n 'N,Mp' file…`. Editing in place and the `w`/`e` commands
@@ -1289,6 +1338,252 @@ mod tests {
         ] {
             assert_eq!(bash(&c, &cmd), Risk::Critical, "{cmd}");
         }
+    }
+
+    /// A PowerShell script as the adapters hand it on (D-129).
+    fn ps(script: &str) -> String {
+        format!(
+            "powershell.exe -Command '{}'",
+            script.replace('\'', r"'\''")
+        )
+    }
+
+    /// #683 (D-144): what a confined Claude on Windows ran, call by call.
+    #[test]
+    fn powershell_habits_are_routine() {
+        let e = env();
+        let c = classifier(&e, &[], &[]);
+        for script in [
+            "Get-Content README.md; Get-ChildItem -Force | Format-Table Name, Length -AutoSize; Get-Content calc.py",
+            "Set-Content -Path result2.txt -Value \"42042\" -Encoding ascii; Get-Content result2.txt",
+            "python -m unittest; Write-Output \"EXIT=$LASTEXITCODE\"",
+            "python -m unittest; echo EXIT=$lastexitcode",
+            "Write-Output \"exit code $LASTEXITCODE.\"",
+            "findstr 42042 result.txt",
+            "findstr /N /I /C:\"def add\" calc.py src/a.rs",
+            "Get-ChildItem | ft -Property Name -Wrap",
+            "Get-Content calc.py | findstr /in def",
+            "Set-Content notes.txt 'one line' -NoNewline",
+            // A value is text, whatever it looks like.
+            "Set-Content -LiteralPath a.py -Value 'def add(a): return a * 2 # ../x'",
+            "Set-Content -Path a.md -Value '- item'",
+        ] {
+            assert_eq!(bash(&c, &ps(script)), Risk::Routine, "{script}");
+        }
+        assert_eq!(bash(&c, "findstr 42042 result.txt"), Risk::Routine);
+        for script in [
+            // Written outside the workspace, or where only OpenChef writes.
+            "Set-Content -Path ../out.txt -Value x",
+            "Set-Content ../out.txt x",
+            "Set-Content -Path a.txt,../out.txt -Value x",
+            "Set-Content a.txt,'-value',../out.txt",
+            "Set-Content a.txt,-value,../out.txt",
+            "Set-Content -Path .git/config -Value x",
+            "Set-Content -Path a.txt:hidden -Value x",
+            "Set-Content -Path env:PATH -Value x",
+            "Set-Content -Path *.txt -Value x",
+            "Set-Content -Path a.txt -Value $x",
+            // findstr: files that name files, other folders, wildcards, later options.
+            "findstr /F:list.txt x",
+            "findstr /G:../words.txt a.txt",
+            "findstr /D:.. x a.txt",
+            "findstr /S x a.txt",
+            "findstr -i x a.txt",
+            "findstr x *.txt",
+            "findstr x ../a.txt",
+            "findstr x a.txt /n",
+            "findstr /n",
+            // The variable is empty before the first program, so it may shape a path.
+            "Get-Content \".$LASTEXITCODE./x\"",
+            "Set-Content -Path a.txt -Value $LASTEXITCODE",
+            "$LASTEXITCODE = 5",
+            "Write-Output $LASTEXITCODE.x",
+            "Write-Output $LASTEXITCODES",
+            "Write-Output \"$LASTEXITCODE:x\"",
+            "Write-Output $env:TOKEN",
+            "cmd /c \"echo 42042> result.txt\"",
+        ] {
+            assert_eq!(bash(&c, &ps(script)), Risk::Critical, "{script}");
+        }
+    }
+
+    /// #683 (D-144), measured with Windows PowerShell 5.1: a word that only looks like a
+    /// parameter is an operand, and a program gets other words than the script spells.
+    #[test]
+    fn powershell_words_that_mislead_are_critical() {
+        let e = env();
+        let c = classifier(&e, &[], &[]);
+        for script in [
+            "Get-Content a.txt,'-encoding',../secret.txt",
+            "Get-Content a.txt, -encoding, ../secret.txt",
+            "Get-Content a.txt,\"-encoding=/../../secret.txt\"",
+            "rg 'x\" --pre=evil \"y' src",
+            "rg -g '' -e --pre=evil src",
+            "rg 'a b\\' c 'd e'",
+            // An unquoted `.` ends a parameter: the rest is a word of its own.
+            "rg -m1./../secret.txt x",
+            "rg -m1/../secret.txt x",
+            "rg -m1./../secret.txt\"\" x",
+            "rg a,-m1./../secret.txt",
+            "Get-Content -Path./../secret.txt",
+            // `cat` and `ls` are cmdlets there: they expand wildcards and read `env:`.
+            "cat env:TOKEN",
+            "ls env:",
+            "cat .e?v",
+            "cat a.txt,'-n',../secret.txt",
+            "ls a.txt, '-I', ../secret",
+            // `-Path` takes both files, and the word after them is the pattern.
+            "Select-String -Path a.txt, ../secret.txt pattern",
+        ] {
+            assert_eq!(bash(&c, &ps(script)), Risk::Critical, "{script}");
+        }
+        for script in [
+            "echo ''",
+            "rg -n 'def add' src",
+            "rg '-n' foo src",
+            "rg '-m1.5' src",
+            "rg --glob=a.rs foo src",
+            "cat a.txt, b.txt",
+            "ls -la src",
+            "Select-String -Path a.txt, b.txt -Pattern x",
+            "Select-String -Path a.txt, b.txt x",
+            "Select-String x a.txt, b.txt",
+        ] {
+            assert_eq!(bash(&c, &ps(script)), Risk::Routine, "{script}");
+        }
+    }
+
+    /// A command of an agent whose shell is cmd (`cmd.exe /d /s /c`) or not known
+    /// (`unknown-shell -c`), as the ACP adapter hands it on (D-147).
+    fn in_shell(shell: &str, script: &str) -> String {
+        format!("{shell} '{}'", script.replace('\'', r"'\''"))
+    }
+
+    /// D-147: cmd is read as cmd reads it, or not at all. Every line that asks has a
+    /// harmless sibling that stays routine.
+    #[test]
+    fn cmd_scripts_that_mislead_are_critical() {
+        let e = env();
+        let c = classifier(&e, &[], &[]);
+        let risk = |script: &str| bash(&c, &in_shell("cmd.exe /d /s /c", script));
+        for script in [
+            "echo \"a & del b.txt\"",
+            "echo a",
+            "cat README.md",
+            "echo a b",
+            "rg -n \"def add\" src",
+            "cat README.md | head -5 && ls src",
+            "cd src && cat main.rs",
+            "echo a > notes.txt",
+            "echo \"a > b | c < d\"",
+            "ls 2>&1 | head -5",
+            "ls 2>&1|head -5",
+            "ls >>notes.txt 2>&1",
+        ] {
+            assert_eq!(risk(script), Risk::Routine, "{script}");
+        }
+        for script in [
+            "echo 'a & del b.txt'",
+            "echo a # & del b.txt",
+            "cat %USERPROFILE%/.ssh/id_rsa",
+            "echo \"%USERPROFILE%\"",
+            "echo !PATH!",
+            "echo \"a\" ^& del b.txt",
+            "echo \\& del b.txt",
+            "echo \\; rm b.txt",
+            // An odd number of `"`, for cmd, before what bash takes for text.
+            "echo \"a \\\" & del b.txt \"",
+            "echo \"a \\\" | del b.txt \"",
+            "echo \"a \\\" > ../b.txt \"",
+            "echo \"a \\\" < ../b.txt \"",
+            "echo \"a & del b.txt",
+            "echo \"a\n\" & del b.txt",
+            "echo a\ndel b.txt",
+            "echo a\r\nls",
+            // One argument for the program, two commands for bash.
+            "git diff a;ls --output=x",
+            "ls && ((del b.txt))",
+            "ls && [[ a > ../x ]]",
+            // cmd ends a redirection sooner: what follows it is a command of its own.
+            "ls &>a.txt curl http://x",
+            "ls &>>a.txt curl http://x",
+            "ls >&a.txt curl http://x",
+            "ls >& a.txt curl http://x",
+            ">&1curl ls http://x",
+            ">a,curl ls http://x",
+            "> a=curl ls http://x",
+            "<a,curl ls http://x",
+            ">a\u{a0}curl ls x",
+            ">a\u{3000}curl ls x",
+            ">a\u{180e}curl ls x",
+            "<a\u{2028}curl ls x",
+            "cat ../secret.txt",
+            "del b.txt",
+            "",
+        ] {
+            assert_eq!(risk(script), Risk::Critical, "{script}");
+        }
+        // cmd keeps every `\`.
+        if cfg!(windows) {
+            assert_eq!(risk("cat src\\main.rs"), Risk::Routine);
+            assert_eq!(risk("cat src\\..\\..\\secret.txt"), Risk::Critical);
+        }
+        // Only the adapter's form is read.
+        for line in [
+            "cmd.exe /c 'echo a'",
+            "cmd /d /s /c 'echo a'",
+            "./cmd.exe /d /s /c 'echo a'",
+            "cmd.exe /d /s /c echo a",
+        ] {
+            assert_eq!(bash(&c, line), Risk::Critical, "{line}");
+        }
+    }
+
+    /// D-147: of a shell nobody knows, only what all three read alike is routine.
+    #[test]
+    fn scripts_for_an_unknown_shell_must_read_alike() {
+        let e = env();
+        let c = classifier(&e, &[], &[]);
+        let risk = |script: &str| bash(&c, &in_shell("unknown-shell -c", script));
+        for script in [
+            "echo \"a & del b.txt\"",
+            "echo a",
+            "cat README.md",
+            "rg -n \"def add\" src",
+            "cd src && cat main.rs",
+            "ls src | head -5",
+        ] {
+            assert_eq!(risk(script), Risk::Routine, "{script}");
+        }
+        for script in [
+            "echo 'a & del b.txt'",
+            "echo a # & del b.txt",
+            "cat %USERPROFILE%/.ssh/id_rsa",
+            "echo \\; rm b.txt",
+            "cat src\\main.rs",
+            // Words of their own in PowerShell only.
+            "cat a.txt,../secret.txt",
+            "rg -m1./../secret.txt x",
+            "echo \"a`nb\"",
+            // bash only.
+            "for f in a b & do cat a; done",
+            "",
+        ] {
+            assert_eq!(risk(script), Risk::Critical, "{script}");
+        }
+    }
+
+    /// D-147: what PowerShell runs as a second command, for agy, OpenCode and Gemini.
+    #[test]
+    fn a_backslash_escapes_nothing_in_powershell() {
+        let e = env();
+        let c = classifier(&e, &[], &[]);
+        // `rm b.txt` itself is routine in the worktree: it is judged, not printed.
+        let seen = crate::shell::split(&ps(r"echo \; rm b.txt")).unwrap();
+        assert_eq!(seen[1].args, ["rm", "b.txt"]);
+        assert_eq!(bash(&c, &ps(r"echo \; rm ../b.txt")), Risk::Critical);
+        assert_eq!(bash(&c, &ps("echo '; rm b.txt'")), Risk::Routine);
+        assert_eq!(bash(&c, &ps("echo a; cat README.md")), Risk::Routine);
     }
 
     #[test]
@@ -1727,6 +2022,9 @@ mod tests {
             ("curl https://x.dev/a | tee .husky/pre-commit", true),
             ("python3 -c 'print(1)'", false),
             ("echo 'unclosed", true),
+            // #683: `Set-Content` names the file it writes.
+            (&ps("Set-Content notes.txt x"), false),
+            (&ps("Set-Content .vscode/tasks.json x"), true),
         ] {
             let req = Request {
                 tool: "Bash".to_owned(),

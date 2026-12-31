@@ -101,7 +101,10 @@ fn create_private_dir(dir: &Path) -> Result<(), Error> {
 /// Writes `data` to `path` through a temporary file in the same directory and a rename,
 /// so readers never see a half-written file. The file is readable only by the user on
 /// Unix.
-pub(crate) fn write_private_atomic(path: &Path, data: &[u8]) -> Result<(), Error> {
+///
+/// # Errors
+/// When the file cannot be written; `path` is then unchanged.
+pub fn write_private_atomic(path: &Path, data: &[u8]) -> Result<(), Error> {
     let write_err = |source| Error::Write {
         path: path.to_path_buf(),
         source,

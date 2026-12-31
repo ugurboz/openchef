@@ -45,6 +45,8 @@ struct TestKitchen {
     briefs: Arc<Mutex<Vec<Vec<i64>>>>,
     /// The conversation every task was started from.
     home: Arc<Mutex<Option<i64>>>,
+    /// The conversations whose project Chef's tools acted in, one after the other.
+    acts: Arc<Mutex<Vec<Option<i64>>>>,
     /// What the user was asked about a move, and whether the question still stands (D-155).
     questions: Questions,
     /// Their answer, once given.
@@ -64,6 +66,11 @@ fn chef_agent(name: &str, pool: &str) -> Agent {
 }
 
 impl Kitchen for TestKitchen {
+    fn heard(&self, acting: Option<crate::chef::Acting>) {
+        let mut acts = self.acts.lock().unwrap();
+        acts.push(acting.map(|a| a.conversation));
+    }
+
     fn agent(&self) -> Result<Agent, String> {
         Ok(self.agent.lock().unwrap().clone())
     }
@@ -228,6 +235,7 @@ struct Rig {
     specs: Arc<Mutex<Vec<Option<std::path::PathBuf>>>>,
     briefs: Arc<Mutex<Vec<Vec<i64>>>>,
     home: Arc<Mutex<Option<i64>>>,
+    acts: Arc<Mutex<Vec<Option<i64>>>>,
     questions: Questions,
     move_now: Arc<Mutex<Option<bool>>>,
     task: TaskId,
@@ -256,7 +264,9 @@ fn rig(settings: Settings) -> Rig {
     let home = Arc::new(Mutex::new(None));
     let questions = Questions::default();
     let move_now = Arc::new(Mutex::new(None));
+    let acts = Arc::new(Mutex::new(Vec::new()));
     let kitchen = TestKitchen {
+        acts: Arc::clone(&acts),
         questions: Arc::clone(&questions),
         move_now: Arc::clone(&move_now),
         home: Arc::clone(&home),
@@ -276,6 +286,7 @@ fn rig(settings: Settings) -> Rig {
         metered: Arc::clone(&metered),
     };
     Rig {
+        acts,
         chef: Chef::start(Arc::new(kitchen), runtimes, settings),
         fake,
         whys,
@@ -1944,6 +1955,23 @@ fn digest_is_compact() {
     );
 }
 
+fn action(tool: &str, message: &str) -> openchef_store::ChefActionRow {
+    openchef_store::ChefActionRow {
+        at: time::OffsetDateTime::UNIX_EPOCH,
+        agent: "opus".into(),
+        tool: tool.into(),
+        message: message.into(),
+    }
+}
+
+/// A refused call is recorded too, and does not make the user's task Chef's own (#246).
+#[test]
+fn a_refused_start_makes_no_task_chefs() {
+    use super::hands::started_by_chef;
+    assert!(!started_by_chef(&[action("start_task", "refused: x")]));
+    assert!(started_by_chef(&[action("start_task", "why")]));
+}
+
 /// A pipeline of one running step.
 fn one_step(now: time::OffsetDateTime) -> openchef_engine::service::Detail {
     let mut t = crate::policy::tests::test_task(
@@ -1987,12 +2015,9 @@ fn task_view_names_the_plan_approver_and_the_merge() {
         super::task_view(d, &[], None, now)["plan_approved_by"].clone()
     };
     assert_eq!(by(&d), "auto");
-    d.chef.push(openchef_store::ChefActionRow {
-        at: now,
-        agent: "opus".into(),
-        tool: "approve_plan".into(),
-        message: "ok".into(),
-    });
+    d.chef.push(action("approve_plan", "refused: no consent"));
+    assert_eq!(by(&d), "auto", "a refused call did nothing");
+    d.chef.push(action("approve_plan", "ok"));
     assert_eq!(by(&d), "chef");
     d.task.plan_approved_by_user = true;
     assert_eq!(by(&d), "user");
@@ -2977,6 +3002,63 @@ fn a_conflict_task_hears_of_every_file_of_the_branch() {
     );
     assert!(prompt.contains("Both sides changed: a.py."), "{prompt}");
     assert!(prompt.contains("git diff HEAD...openchef/t1"), "{prompt}");
+}
+
+/// `set_project` judges a folder by where its path leads: inside its own folder Chef
+/// reads and edits without asking.
+#[tokio::test(flavor = "multi_thread")]
+async fn set_project_stays_out_of_settings_and_system_folders() {
+    let d = Desk::open().await;
+    let home = d.dir.path().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let (here, _) = d.s.user_said(&home, None, "go on").await.unwrap();
+    let link = d.dir.path().join("link");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("/usr", &link).unwrap();
+    let settings = std::env::home_dir().unwrap().join(".openchef-no-such");
+    let mut refused = vec![settings.clone(), settings.join("x").join("..")];
+    if cfg!(unix) {
+        refused.push(link.join("openchef-made"));
+        refused.push("/tmp/../usr/openchef-made".into());
+    }
+    for path in refused {
+        let out = d
+            .hands
+            .act(
+                "set_project",
+                serde_json::json!({ "conversation": here.id, "path": path.to_string_lossy(),
+                    "create": true, "reason": "x" }),
+            )
+            .await;
+        assert!(
+            out.refused && out.text.contains("ask the user to start") && !path.exists(),
+            "{}: {out:?}",
+            path.display()
+        );
+    }
+    d.rig.chef.stop().await;
+}
+
+/// The task that resolves a conflict is as confined and as careful as the one it
+/// brings in.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_conflict_task_keeps_the_sandbox_and_the_mode() {
+    use openchef_core::{Backend, PermissionMode};
+    let d = Desk::open().await;
+    let mut t = d.task.clone();
+    let made = |t: &openchef_core::Task, sandbox| {
+        super::hands::conflict_request(t, "x".to_owned(), None, sandbox)
+    };
+    t.backend = Backend::Local;
+    t.permissions = PermissionMode::Manual;
+    assert!(!made(&t, false).sandbox);
+    assert!(made(&t, true).sandbox, "the switch counts too");
+    assert_eq!(made(&t, false).permissions, Some(PermissionMode::Manual));
+    t.backend = Backend::Sandbox;
+    t.permissions = PermissionMode::Plan;
+    assert!(made(&t, false).sandbox);
+    assert_eq!(made(&t, false).permissions, None, "a plan resolves nothing");
+    d.rig.chef.stop().await;
 }
 
 /// R7.O2: `task_status` reads a task back as JSON, steps included.
@@ -5422,6 +5504,11 @@ async fn a_move_is_not_lost_to_another_conversations_message() {
         sent[1]
     );
     assert!(sent[2].contains("good morning"), "{}", sent[2]);
+    assert_eq!(
+        *r.acts.lock().unwrap(),
+        [Some(1), None, Some(2), Some(5)],
+        "the turn that moved the work acts in neither project"
+    );
     let dirs: Vec<_> = ["/p/a", "/p/b", "/p/c"]
         .map(|d| Some(std::path::PathBuf::from(d)))
         .into();

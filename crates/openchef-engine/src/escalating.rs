@@ -151,11 +151,8 @@ impl Run<'_> {
             &stuck.why,
             &stuck.evidence,
         );
-        let Some(l) = live.as_mut() else {
-            return Err(Error::Session("the attempt has no session".into()));
-        };
         let answer = match self
-            .run_turn(l, &a, agent, TurnKind::Handoff, &msg, None)
+            .late_turn(&mut live, &a, agent, TurnKind::Handoff, &msg)
             .await?
         {
             TurnEnd::Completed(r) => r.final_text,

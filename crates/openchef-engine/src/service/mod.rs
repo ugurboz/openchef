@@ -892,6 +892,8 @@ impl Service {
         };
         check()
             .map_err(|why| Error::Invalid(format!("the sandbox is not available here: {why}")))?;
+        let t = self.inner.store.task(task).await?;
+        self.inner.can_bound(t.workspace, &t.repo_root)?;
         if !self.inner.store.sandbox_task(task).await? {
             return Ok(false);
         }
@@ -900,7 +902,7 @@ impl Service {
             a.status == openchef_core::AttemptStatus::Running
                 && a.role == openchef_core::AttemptRole::Implement
         }) {
-            // An attempt in review takes no order; its next session follows the row.
+            // The one order an attempt in review takes too: its session is still open.
             let _posted = self
                 .inner
                 .engine

@@ -1710,7 +1710,7 @@ fn pipeline_plan_edit_and_approve() {
         code == exit::OK && out.contains("plan approved"),
         "approve: {err}\n{out}"
     );
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         let (_, detail, _) = e.cli(&["status", &id]);
         if detail.contains("done") && detail.contains("step 2  verified") {

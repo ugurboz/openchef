@@ -155,13 +155,28 @@ impl Worktree {
 
     /// Stages exactly `paths`, as [`Worktree::changed`] lists them. Never `add -- .` with
     /// [`CONTROL_DIR`] excluded by name: git refuses that when the directory is ignored. A
-    /// repository inside is left out: git would record it as a link to nowhere.
+    /// repository inside is left out: git would record it as a link to nowhere. One git
+    /// already tracks is staged by `update-index`, as `add` would look into it.
     pub(crate) async fn stage(&self, paths: &[Vec<u8>]) -> Result<(), Error> {
-        let files: Vec<&[u8]> = paths
+        let (repositories, files): (Vec<&[u8]>, Vec<&[u8]>) = paths
             .iter()
             .map(Vec::as_slice)
             .filter(|p| !p.ends_with(b"/"))
-            .collect();
+            .partition(|p| {
+                std::fs::symlink_metadata(self.path.join(crate::shadow::relative(p)))
+                    .is_ok_and(|m| m.is_dir())
+            });
+        if !repositories.is_empty() {
+            let mut spec = repositories.join(&0);
+            spec.push(0);
+            self.git
+                .run(
+                    &self.path,
+                    Some(&spec),
+                    &["update-index", "--remove", "-z", "--stdin"],
+                )
+                .await?;
+        }
         if files.is_empty() {
             return Ok(());
         }
