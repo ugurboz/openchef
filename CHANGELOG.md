@@ -1,5 +1,60 @@
 # Changelog
 
+## 0.1.3 (beta)
+
+**New**
+
+- **Chef remembers.** It keeps the lessons its tasks taught in a project, how each agent did
+  and what you answered. `/memory` and `openchef memory` show the lessons.
+- **Team mode really runs side by side.** The plan says which step builds on which; the
+  others start together, on every CLI that is free. You can say who does what ("the server by
+  Codex, the pages by Gemini").
+- **Chef uses fewer tokens and spares your Claude quota.** It wakes only when there is
+  something to decide, its session is smaller, and strong models of your other CLIs come
+  before Claude's. A plan is read again only when something in it is still open.
+- **Your program is started once before a job counts as done**, by a test of its last step.
+- **With work in hand, Chef changes its model only after your yes.**
+
+**Fixed: work that got stuck or lost**
+
+- An important step waits for a reviewer that is only busy, instead of going in unread, and
+  a reviewer whose session breaks is asked again. With no other CLI free, a new session of
+  the same one reads the finished work.
+- When an account refuses a model, the work moves to another agent. One bad answer or two bad
+  models no longer end a task, and small work no longer waits beside a free strong agent.
+- Chef hears of a task that ended while OpenChef was stopped, and does not forget to merge it.
+- A step may change a file the plan left out. A plan you put aside by typing comes back.
+- A step that worked gives the task its retries back.
+
+**Fixed: safety**
+
+This version closes a security hole (GHSA-337h-549q-886f). Please update, above all on Windows.
+
+- On Windows, OpenChef reads a command as the shell that runs it does. Some PowerShell and
+  `cmd` spellings passed as harmless, although they read other files or started a program.
+- More spellings that write a file or run a command ask first, on every system: brace lists,
+  some redirections and tests, and start-up files of `bash`.
+- Qwen Code asks before every command. It ran what it took for harmless without asking. Its
+  administrator's settings file is not read in OpenChef's sessions.
+- OpenChef's own git no longer runs a command that an agent hid in its worktree, and Chef
+  runs no git there.
+- A task that moves into the sandbox while it is reviewed stays in it for every later turn.
+- "Don't ask again" for a program still asks before it changes `.git`, `.openchef` or
+  `.claude`.
+
+**Fixed: the rest**
+
+- The first answer of a new chat does not wait for your connectors; they load when needed.
+- While you are away, Chef knows it and asks you nothing. `openchef chat` says when Chef
+  waits for a yes, instead of looking hung.
+- An older OpenChef that still runs is named, with the command that restarts it.
+- Boxes keep their width, and `/away` and `/model` behave as they say.
+
+**Windows**
+
+- The sandbox is prepared before the agent starts, so the agent's time does not run out
+  meanwhile ([#717](https://github.com/ugurboz/openchef/issues/717)).
+
 ## 0.1.2 (beta)
 
 **New**
