@@ -4019,10 +4019,12 @@ where they name Go packages or types, read the matching crate (`internal/<x>` â†
   After D-170 these were 89 of the 165 requests that still went to Chef.
 - **Options:** (a) keep asking; (b) routine, as `python3 -m unittest` is.
 - **Challenge:** nobody reads the program first, and on the host it can reach what the user
-  can. But an agent may write the same program into a test and run it unasked, so the
-  question protected nothing and cost quota each time.
+  can. But while the user is away an agent may write the same program into a test and run
+  that unasked, so the question protected nothing and cost quota each time.
 - **Decision:** (b), decided by the user. It holds for a program the command shows whole.
   Code from a pipe, a variable or a file, a file argument outside the workspace, and other
   interpreters (`node -e`) ask as before.
-- **Consequences:** planners and reviewers (`plan` mode) still may not run it, and Chef
-  still asks the user for its own. Who wants agents' code bounded uses the sandbox.
+- **Consequences:** it runs unasked while the user is away. While they are present Chef is
+  still asked first, as for every routine command, tests too (D-046). Planners and
+  reviewers (`plan` mode) still may not run it, and Chef still asks the user for its own.
+  Who wants agents' code bounded uses the sandbox.
