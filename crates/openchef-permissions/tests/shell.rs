@@ -112,10 +112,12 @@ fn matches_go_or_is_documented() {
     assert!(cases.len() > 140, "corpus truncated: {} cases", cases.len());
     let mut unexpected = Vec::new();
     for c in cases {
-        // Go kept no patterns; what they match is tested in tests/permissions.rs.
+        // Go kept no patterns and no here-documents; those are tested in
+        // tests/permissions.rs and src/risk.rs.
         let rust = split(&c.input).map(|mut cmds| {
             for s in &mut cmds {
                 s.globbed.clear();
+                s.here = false;
             }
             cmds
         });

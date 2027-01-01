@@ -159,12 +159,15 @@ waits for a person once a plan is approved. Each request falls in one class:
 
 | What an agent does | Decision |
 |---|---|
-| Reads and edits inside the workspace; builds, tests, linters, formatters; read-only git | **Allowed** and recorded |
+| Reads and edits inside the workspace; builds, tests, linters, formatters; a Python program written into the command (D-171); read-only git | **Allowed** and recorded |
 | Network, package installs, environment access, recursive deletes, anything OpenChef cannot parse | **Chef decides** (D-094); undecided: **deferred**, refused for now and kept for you |
 | A command naming a file outside the workspace | **Chef decides** on the host; **allowed** in the sandbox, which refuses what the task may not touch (D-081) |
 | `sudo`, system and private files, what your own `ask` rules name | **Deferred** |
 | File edits outside the workspace; `git push` and other history changes | **Refused**: the invariants, away or not |
 | Asks you a question | Answered at once with "assume the most reasonable option and say which" |
+
+A test or a program an agent wrote can do whatever you can: these classes judge the command,
+not the code it runs. The sandbox bounds the files that code reaches, not its network.
 
 Chef's own requests in your folder meet the same bounds, but nobody else decides them:
 what the rules would have asked you runs and is recorded (D-136). Refused and left for you
