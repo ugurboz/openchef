@@ -38,6 +38,17 @@ pub struct Simple {
     pub writes: Vec<String>,
     /// Files the command's redirections read.
     pub reads: Vec<String>,
+    /// All its words, when only file patterns (`*.rs`) keep it dynamic (D-148).
+    pub globbed: Vec<Word>,
+}
+
+/// A word of a command with file patterns.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Word {
+    /// Known as it is.
+    Plain(String),
+    /// `*` and `?` stand for the files that match.
+    Pattern(String),
 }
 
 impl Simple {
@@ -45,6 +56,14 @@ impl Simple {
     #[must_use]
     pub fn line(&self) -> String {
         self.args.join(" ")
+    }
+
+    /// Known only at run time when `unsure`, whatever its file patterns match.
+    fn known_later(&mut self, unsure: bool) {
+        if unsure {
+            self.dynamic = true;
+            self.globbed.clear();
+        }
     }
 }
 
@@ -269,7 +288,10 @@ impl Walker {
                     for r in &list.0 {
                         self.redirect_into(&mut s, r);
                     }
-                    self.out.push(s);
+                    // `2>&1` names no file: the commands inside say it all.
+                    if s.dynamic || !s.writes.is_empty() || !s.reads.is_empty() {
+                        self.out.push(s);
+                    }
                 }
                 self.compound(c)?;
                 if let Some(list) = redirects {
@@ -437,6 +459,7 @@ impl Walker {
                 // FOO=x cmd: variables like PATH or LD_PRELOAD change what cmd does.
                 s.dynamic = true;
             }
+            let known = !s.dynamic;
             let mut readings = Vec::new();
             for w in &words {
                 match w {
@@ -479,7 +502,15 @@ impl Walker {
             } else if s.args.is_empty() {
                 self.out.push(s);
             } else {
-                let cmds = self.unwrap(s)?;
+                // Not behind a wrapper (`timeout 5 cat *.rs`): its words are not these.
+                let patterns = (known && s.dynamic)
+                    .then(|| (s.args.clone(), self.globbed(&words).unwrap_or_default()));
+                let mut cmds = self.unwrap(s)?;
+                if let (Some((args, globbed)), [only]) = (patterns, &mut cmds[..])
+                    && only.args == args
+                {
+                    only.globbed = globbed;
+                }
                 self.out.extend(cmds);
             }
         }
@@ -516,7 +547,7 @@ impl Walker {
             s.args[0] = name;
             let mut cmds = self.unwrap(s)?;
             for c in &mut cmds {
-                c.dynamic = true;
+                c.known_later(true);
             }
             return Ok(cmds);
         }
@@ -534,7 +565,13 @@ impl Walker {
             }
             let mut out = Vec::new();
             for script in scripts {
-                out.extend(self.nested(&script, s.clone())?);
+                // An empty script (Codex starts its shell with one) does what `true` does.
+                let script = if script.trim().is_empty() {
+                    "true"
+                } else {
+                    &script
+                };
+                out.extend(self.nested(script, s.clone())?);
             }
             return Ok(out);
         }
@@ -576,6 +613,7 @@ impl Walker {
                     dynamic,
                     writes: s.writes.clone(),
                     reads: s.reads.clone(),
+                    globbed: Vec::new(),
                 })?;
             }
             out.extend(self.unwrap(Simple {
@@ -583,6 +621,7 @@ impl Walker {
                 dynamic,
                 writes: s.writes,
                 reads: s.reads,
+                globbed: Vec::new(),
             })?);
             return Ok(out);
         }
@@ -612,7 +651,7 @@ impl Walker {
             Ok(_) | Err(_) => return Ok(vec![s]),
         };
         for c in &mut inner {
-            c.dynamic |= s.dynamic;
+            c.known_later(s.dynamic);
             c.writes.extend(s.writes.iter().cloned());
             c.reads.extend(s.reads.iter().cloned());
         }
@@ -632,12 +671,12 @@ impl Walker {
         };
         let mut out = Vec::new();
         for mut c in inner {
-            c.dynamic |= s.dynamic;
+            c.known_later(s.dynamic);
             c.writes.extend(s.writes.iter().cloned());
             c.reads.extend(s.reads.iter().cloned());
             if powershell::windows_shell(&c.args[0]).is_some() {
                 // A shell inside a shell: not followed, so the nesting stays bounded.
-                c.dynamic = true;
+                c.known_later(true);
                 out.push(c);
             } else {
                 out.extend(self.unwrap(c)?);
@@ -653,7 +692,7 @@ impl Walker {
         let script = cmd::script(&s.args)?;
         let mut found = self.script(&script.replace('\\', r"\\"), s)?;
         for c in &mut found {
-            c.dynamic |= !cmd::reads_as_bash(script);
+            c.known_later(!cmd::reads_as_bash(script));
         }
         Some(found)
     }
@@ -682,7 +721,7 @@ impl Walker {
             && cmd::reads_as_bash(script)
             && by_powershell.is_some_and(|p| p == found);
         for c in &mut found {
-            c.dynamic |= !alike;
+            c.known_later(!alike);
         }
         Some(found)
     }
@@ -692,7 +731,7 @@ impl Walker {
     fn script(&self, script: &str, s: &Simple) -> Option<Vec<Simple>> {
         let mut found = split_depth(script, self.depth + 1).ok()?;
         for c in &mut found {
-            c.dynamic |= s.dynamic;
+            c.known_later(s.dynamic);
             c.writes.extend(s.writes.iter().cloned());
             c.reads.extend(s.reads.iter().cloned());
         }
@@ -830,6 +869,42 @@ impl Walker {
             bare.push(' ');
         }
         (!is_expanded(&bare)).then_some(out)
+    }
+
+    /// The words when each is known or a file pattern; `None` with any other expansion.
+    fn globbed(&self, words: &[WordOrProc<'_>]) -> Option<Vec<Word>> {
+        let word = |w: &WordOrProc<'_>| match w {
+            // On Windows a backslash can separate folders.
+            WordOrProc::Word(text) if cfg!(windows) && text.contains('\\') => None,
+            WordOrProc::Word(text) => self
+                .literal(text)
+                .map(Word::Plain)
+                .or_else(|| self.pattern(text).map(Word::Pattern)),
+            WordOrProc::Proc(_) => None,
+        };
+        words.iter().map(word).collect()
+    }
+
+    /// A word with an unquoted `*` or `?` and otherwise only characters that every shell
+    /// takes as they are; a quoted wildcard is not one, and neither is supported.
+    fn pattern(&self, word: &str) -> Option<String> {
+        let plain = |c: char| c.is_alphanumeric() || "_./-+=,:@%*?".contains(c);
+        let mut out = String::new();
+        for p in &brush_parser::word::parse(word, &self.options).ok()? {
+            if let WordPiece::Text(t) = &p.piece {
+                if !t.chars().all(plain) || (out.is_empty() && t.starts_with('=')) {
+                    return None;
+                }
+                out.push_str(t);
+            } else {
+                let quoted = self.literal(word.get(p.start_index..p.end_index)?)?;
+                if quoted.contains(['*', '?', '[', '\\']) {
+                    return None;
+                }
+                out.push_str(&quoted);
+            }
+        }
+        Some(out)
     }
 
     /// Splits the command substitutions found in a word (Go's walk into words).
@@ -1083,7 +1158,7 @@ fn is_niceness(a: &str) -> bool {
 }
 
 /// A word as written in a shell line, so splitting the line gives the word back.
-fn quote(word: &str) -> String {
+pub(crate) fn quote(word: &str) -> String {
     format!("'{}'", word.replace('\'', "'\\''"))
 }
 

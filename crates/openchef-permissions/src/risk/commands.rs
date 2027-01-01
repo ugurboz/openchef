@@ -408,6 +408,44 @@ static MAKE: Spec = Spec {
     single_dash_long: false,
 };
 
+/// `mypy`; its configuration can load a plugin, so that value is a path.
+/// `--install-types` and `--python-executable` are missing on purpose.
+static MYPY: Spec = Spec {
+    long: &[
+        ("strict", N),
+        ("pretty", N),
+        ("ignore-missing-imports", N),
+        ("no-error-summary", N),
+        ("show-error-codes", N),
+        ("check-untyped-defs", N),
+        ("explicit-package-bases", N),
+        ("python-version", T),
+        ("config-file", Read),
+        ("cache-dir", Write),
+    ],
+    short: &[],
+    words: Words::Read,
+    dashdash: DashDash::Refuse,
+    single_dash_long: false,
+};
+
+/// `rustfmt`; `--config` and `--config-path` are missing on purpose.
+static RUSTFMT: Spec = Spec {
+    long: &[("check", N), ("edition", T)],
+    short: &[],
+    words: Words::Write,
+    dashdash: DashDash::Refuse,
+    single_dash_long: false,
+};
+
+static WHICH: Spec = Spec {
+    long: &[],
+    short: &[('a', N), ('s', N)],
+    words: Words::Text,
+    dashdash: DashDash::Refuse,
+    single_dash_long: false,
+};
+
 static LS: Spec = Spec {
     long: &[
         ("all", N),
@@ -1023,6 +1061,9 @@ pub(super) fn spec(program: &str, sub: Option<&str>) -> Option<&'static Spec> {
         ("eslint", _) => &ESLINT,
         ("prettier", _) => &PRETTIER,
         ("make", _) => &MAKE,
+        ("mypy", _) => &MYPY,
+        ("rustfmt", _) => &RUSTFMT,
+        ("which", _) => &WHICH,
         ("ls", _) => &LS,
         ("cat", _) => &CAT,
         ("head" | "tail", _) => &HEAD_TAIL,

@@ -4,6 +4,7 @@
 //! parsed into simple commands, never pattern-matched as strings.
 
 mod eval;
+mod glob;
 pub mod pathguard;
 pub mod remember;
 pub mod risk;

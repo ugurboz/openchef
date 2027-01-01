@@ -34,6 +34,7 @@ impl From<GoSimple> for Simple {
             dynamic: g.dynamic,
             writes: g.writes.unwrap_or_default(),
             reads: g.reads.unwrap_or_default(),
+            ..Self::default()
         }
     }
 }
@@ -111,7 +112,13 @@ fn matches_go_or_is_documented() {
     assert!(cases.len() > 140, "corpus truncated: {} cases", cases.len());
     let mut unexpected = Vec::new();
     for c in cases {
-        let rust = split(&c.input);
+        // Go kept no patterns; what they match is tested in tests/permissions.rs.
+        let rust = split(&c.input).map(|mut cmds| {
+            for s in &mut cmds {
+                s.globbed.clear();
+            }
+            cmds
+        });
         let go: Vec<Simple> = c.commands.into_iter().map(Simple::from).collect();
         let same = match (&rust, &c.error) {
             (Err(_), Some(_)) => true,

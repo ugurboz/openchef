@@ -310,7 +310,7 @@ fn match_segments(pat: &[&str], name: &[&str]) -> bool {
 }
 
 /// One path element against a pattern with `*` (any run) and `?` (one character).
-fn segment_match(pattern: &str, name: &str) -> bool {
+pub(crate) fn segment_match(pattern: &str, name: &str) -> bool {
     let p: Vec<char> = pattern.chars().collect();
     let n: Vec<char> = name.chars().collect();
     let (mut pi, mut ni) = (0, 0);
