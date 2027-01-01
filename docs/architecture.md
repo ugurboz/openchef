@@ -1288,7 +1288,7 @@ command (§9.2) and resolved paths:
 
 | Class | Examples | Unattended decision |
 |---|---|---|
-| **routine** | reads and edits inside the workspace; build, test, lint, format commands; read-only git; file utilities confined to the workspace | **approved by OpenChef** and logged |
+| **routine** | reads and edits inside the workspace; build, test, lint, format commands; a Python program written into the command (D-171); read-only git; file utilities confined to the workspace | **approved by OpenChef** and logged |
 | **critical** | network access (`curl`, `wget`, `ssh`, `git push`), package installs and lockfile changes, writes or deletes outside the workspace, recursive deletes, `sudo`/privilege changes, environment or credential access, anything unparseable | **deferred** |
 
 In the OS sandbox (D-081) a command's path outside the workspace does not make it

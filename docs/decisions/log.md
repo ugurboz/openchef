@@ -4011,3 +4011,18 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   - OpenCode's `grep` and `glob` are searches of the folder they name.
 - **Consequences:** a program written into the command line (`python3 - <<EOF`,
   `python3 -c`) still asks. It is the largest group left.
+
+## D-171 — A Python program written into the command is routine
+*2027-01-01 · user · amends D-056, D-170*
+
+- **Context:** agents edit files and try things with `python3 - <<'EOF'` and `python3 -c`.
+  After D-170 these were 89 of the 165 requests that still went to Chef.
+- **Options:** (a) keep asking; (b) routine, as `python3 -m unittest` is.
+- **Challenge:** nobody reads the program first, and on the host it can reach what the user
+  can. But an agent may write the same program into a test and run it unasked, so the
+  question protected nothing and cost quota each time.
+- **Decision:** (b), decided by the user. It holds for a program the command shows whole.
+  Code from a pipe, a variable or a file, a file argument outside the workspace, and other
+  interpreters (`node -e`) ask as before.
+- **Consequences:** planners and reviewers (`plan` mode) still may not run it, and Chef
+  still asks the user for its own. Who wants agents' code bounded uses the sandbox.

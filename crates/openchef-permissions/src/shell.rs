@@ -40,6 +40,8 @@ pub struct Simple {
     pub reads: Vec<String>,
     /// All its words, when only file patterns (`*.rs`) keep it dynamic (D-148).
     pub globbed: Vec<Word>,
+    /// Its standard input is a here-document, known as it stands (D-171).
+    pub here: bool,
 }
 
 /// A word of a command with file patterns.
@@ -613,7 +615,7 @@ impl Walker {
                     dynamic,
                     writes: s.writes.clone(),
                     reads: s.reads.clone(),
-                    globbed: Vec::new(),
+                    ..Simple::default()
                 })?;
             }
             out.extend(self.unwrap(Simple {
@@ -621,7 +623,8 @@ impl Walker {
                 dynamic,
                 writes: s.writes,
                 reads: s.reads,
-                globbed: Vec::new(),
+                here: s.here,
+                ..Simple::default()
             })?);
             return Ok(out);
         }
@@ -742,6 +745,13 @@ impl Walker {
     fn redirect_into(&self, s: &mut Simple, r: &IoRedirect) {
         match r {
             IoRedirect::File(_, kind, target) => {
+                // The last redirection of standard input holds.
+                s.here &= !matches!(
+                    kind,
+                    IoFileRedirectKind::Read
+                        | IoFileRedirectKind::ReadAndWrite
+                        | IoFileRedirectKind::DuplicateInput
+                );
                 let word = match target {
                     IoFileRedirectTarget::Filename(w) | IoFileRedirectTarget::Duplicate(w) => {
                         Some(&w.value)
@@ -783,7 +793,12 @@ impl Walker {
                 Some(t) => s.writes.push(t),
             },
             // Here-documents and here-strings feed stdin; no file is touched.
-            IoRedirect::HereDocument(..) | IoRedirect::HereString(..) => {}
+            IoRedirect::HereDocument(fd, doc) => {
+                if fd.is_none_or(|fd| fd == 0) {
+                    s.here = !doc.requires_expansion || !doc.doc.value.contains(['$', '`']);
+                }
+            }
+            IoRedirect::HereString(..) => s.here = false,
         }
     }
 

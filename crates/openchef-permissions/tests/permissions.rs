@@ -870,6 +870,8 @@ fn harmless_questions_ask_nothing() {
         }
         for c in [
             "./python3 --version",
+            "python3 -c 'print(1)'",
+            "python3 - <<'E'\nprint(1)\nE",
             "python3 --version x.py",
             "python3 -v",
             "cargo --version",
