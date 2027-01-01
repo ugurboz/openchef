@@ -810,6 +810,196 @@ fn a_brace_expansion_is_known_only_at_run_time() {
     }
 }
 
+/// A group is judged by the commands in it: `2>&1` after it names no file. Codex also
+/// starts its shell with an empty script.
+#[test]
+fn a_group_without_files_and_an_empty_script_ask_nothing() {
+    let e = evaluator(policy(
+        PermissionMode::AcceptEdits,
+        &[],
+        &[],
+        &["Read(./.env)"],
+    ));
+    for c in [
+        "if test -f a; then echo hi; fi 2>&1",
+        "while false; do echo hi; done > /dev/null 2>&1",
+        "{ ls; pwd; } 2>&1 | head -5",
+        "( ls ) 2>/dev/null",
+        "/bin/zsh -lc ''",
+        "sh -c ' '",
+    ] {
+        let v = e.evaluate(&bash(c));
+        assert_eq!(v.decision, Decision::Allow, "{c:?}: {}", v.reason);
+    }
+    for c in [
+        "{ ls; pwd; } > \"$x\"",
+        "{ ls; rm -rf x; } 2>&1",
+        "while false; do echo hi; done < /etc/passwd",
+        "sh -c '' x.sh; sh x.sh",
+        "sh x.sh",
+    ] {
+        let v = e.evaluate(&bash(c));
+        assert_eq!(v.decision, Decision::Ask, "{c:?}: {}", v.reason);
+    }
+    for c in [
+        "while false; do echo hi; done < .env",
+        "{ ls; pwd; } > /etc/hosts",
+    ] {
+        let v = e.evaluate(&bash(c));
+        assert_eq!(v.decision, Decision::Deny, "{c:?}: {}", v.reason);
+    }
+}
+
+/// D-170: questions about the computer and the repository read nothing of the user's and
+/// change nothing, in plan mode too. What runs code, writes or leaves the folder does not
+/// pass with them.
+#[test]
+fn harmless_questions_ask_nothing() {
+    for mode in [PermissionMode::AcceptEdits, PermissionMode::Plan] {
+        let e = evaluator(policy(mode, &[], &[], &[]));
+        for c in [
+            "ls -la && python3 --version",
+            "node --version; which python3 node go",
+            "node --check src/server.js",
+            "git branch -a; git worktree list; git merge-base main HEAD",
+            "git check-ignore -v a.db __pycache__/",
+            ": ; true",
+        ] {
+            let v = e.evaluate(&bash(c));
+            assert_eq!(v.decision, Decision::Allow, "{mode:?} {c:?}: {}", v.reason);
+        }
+        for c in [
+            "./python3 --version",
+            "python3 --version x.py",
+            "python3 -v",
+            "cargo --version",
+            "node --check /etc/passwd",
+            "node --check -r ./x.js a.js",
+            "node --check",
+            "node src/server.js",
+            "node --test",
+            "python3 -W error::x.Y -m unittest",
+            "mypy --strict src",
+            "git branch new",
+            "git branch -v new",
+            "git branch -D old",
+            "git worktree add ../x",
+            "git worktree list x",
+            ": > a.txt",
+            "python3 --version > a.txt",
+        ] {
+            let v = e.evaluate(&bash(c));
+            assert_ne!(v.decision, Decision::Allow, "{mode:?} {c:?}: {}", v.reason);
+        }
+    }
+}
+
+/// D-148: a read of `*.py` is judged by the files that match now, as each of them alone.
+#[cfg(unix)]
+#[test]
+fn a_file_pattern_is_judged_by_what_it_matches() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws = dir.path().join("ws");
+    let put = |p: &str| {
+        let p = ws.join(p);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, "x").unwrap();
+    };
+    for p in [
+        "a.py",
+        "b.py",
+        "tests/test_a.py",
+        "tests/test_b.py",
+        "out/x",
+    ] {
+        put(p);
+    }
+    for p in ["odd/-obad", "odd/y", "hid/.env", "hid/seen", "leak/fine"] {
+        put(p);
+    }
+    std::os::unix::fs::symlink("/etc/passwd", ws.join("leak/passwd")).unwrap();
+    std::os::unix::fs::symlink("/etc", ws.join("out/etc")).unwrap();
+    let e = Evaluator::new(
+        policy(
+            PermissionMode::AcceptEdits,
+            &[],
+            &[],
+            &["Read(./hid/.env)", "Bash(wc:*)"],
+        ),
+        &ws,
+        dir.path(),
+        Vec::new(),
+    )
+    .unwrap();
+    let whole = format!("cat {}/tests/*.py", ws.display());
+    for c in [
+        "cat *.py",
+        "head -20 test*.py tests/*.py 2>/dev/null",
+        "ls tests test* 2>/dev/null; ls -d */",
+        "grep -rl \"unittest\\|pytest\" --include=*.py . 2>/dev/null | head",
+        "sed -n '1,20p' tests/test_?.py",
+        "cat */test_a.py ./*.py",
+        "cat 'tests'/*.py",
+        "cd tests && cat test_*.py",
+        "/bin/zsh -lc 'cat *.py | sort'",
+        "ls *.nothing",
+        &whole,
+    ] {
+        let v = e.evaluate(&bash(c));
+        assert_eq!(v.decision, Decision::Allow, "{c:?}: {}", v.reason);
+    }
+    for c in [
+        // A link leads out, and so does the pattern.
+        "cat leak/*",
+        "cat out/*/passwd",
+        "cat out/etc/pass*",
+        "cat ../*",
+        "cat /etc/pass*",
+        "cat ~/*",
+        // Denied, by name or by a shell that also matches hidden files.
+        "cat hid/*",
+        "cat hid/.e*",
+        // A name can be an option, a program for sed or the file uniq writes.
+        "cd odd && sort *",
+        "sed -n *.py",
+        "uniq *.py",
+        // It writes, or runs something else.
+        "rm *.py",
+        "sort -o c.txt *.py",
+        "cat *.py > c.txt",
+        // Not only the pattern is unknown before run time.
+        "sh -c 'cat *.py' > \"$F\"",
+        "sh -c 'cat *.py' < \"$F\"",
+        "powershell.exe -Command 'cat *.py' > \"$F\"",
+        "./sh -c 'cat *.py'",
+        "cat *.py > \"$F\"",
+        "F=1 cat *.py",
+        "cmd.exe /d /s /c 'cat *.py &>c.txt curl x'",
+        "cmd.exe /d /s /c 'cat *.py %A%'",
+        "unknown-shell -c 'cat *.py ; ls'",
+        "cat a.py > *.txt",
+        "cat *.py $X",
+        "test -e *.py -a -v 'a[$(id)]'",
+        "timeout 5 cat *.py",
+        "X=1 cat *.py",
+        // Not only a plain pattern.
+        "cat **/*.py",
+        "cat [ab].py",
+        "cat {a,b}*.py",
+        "cat ^a*",
+        "cat tests/*/../../../x",
+    ] {
+        let v = e.evaluate(&bash(c));
+        assert_eq!(v.decision, Decision::Ask, "{c:?}: {}", v.reason);
+    }
+    let v = e.evaluate(&bash("wc -l *.py"));
+    assert_ne!(
+        v.decision,
+        Decision::Allow,
+        "a rule that refuses still does"
+    );
+}
+
 /// What Codex runs on Windows (#308): every command wrapped in `powershell.exe -Command`.
 const POWERSHELL: &str = r#""C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe""#;
 

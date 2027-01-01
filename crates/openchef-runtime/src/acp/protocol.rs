@@ -357,11 +357,31 @@ fn known_tool(name: &str) -> Option<&'static str> {
     })
 }
 
+/// OpenCode's search tools, `grep` and `glob`. With an input we do not know, or a pattern
+/// that climbs, they may look somewhere we do not see: `None`, and the request asks.
+fn search_tool(name: &str, input: &Value) -> Option<&'static str> {
+    let tool = match name {
+        "grep" => "Grep",
+        "glob" => "Glob",
+        _ => return None,
+    };
+    let known = input
+        .as_object()?
+        .iter()
+        .all(|(k, v)| v.is_string() && ["pattern", "path", "include"].contains(&k.as_str()));
+    let pattern = input["pattern"].as_str()?;
+    let climbs = tool == "Glob"
+        && (pattern.contains("..")
+            || pattern.starts_with(['/', '\\', '~'])
+            || pattern.contains(':'));
+    (known && !climbs).then_some(tool)
+}
+
 /// Maps an agy tool to OpenChef's vocabulary; `ask_user` names OpenChef's MCP server.
 /// MCP tools appear as `mcp_<server>_<tool>`, or since agy 1.5 as `call_mcp_tool`
 /// whose input names the server and tool.
 pub(crate) fn tool_name(name: &str, kind: &str, input: &Value, ask_user: Option<&str>) -> String {
-    if let Some(n) = known_tool(name) {
+    if let Some(n) = known_tool(name).or_else(|| search_tool(name, input)) {
         return n.to_owned();
     }
     // Cursor CLI's, named by `cursor::cli::describe`.
@@ -493,6 +513,9 @@ impl PermissionParams {
                 paths.push(p);
             }
         }
+        if paths.is_empty() && search_tool(tc.tool(), input).is_some() {
+            paths.push(".".to_owned()); // the folder the session runs in
+        }
         ApprovalRequest {
             session,
             kind,
@@ -609,6 +632,46 @@ mod tests {
             Some("medium"),
             "lowest offered"
         );
+    }
+
+    /// D-170: OpenCode's search tools are reads of the folder they name, else of the one the
+    /// session runs in. What may look somewhere we do not see keeps its own name and asks.
+    #[test]
+    fn opencode_searches_are_reads() {
+        let session = SessionRef {
+            runtime: "opencode".into(),
+            id: "s1".into(),
+        };
+        let request = |name: &str, input: Value| {
+            let raw = json!({ "toolCall": { "toolCallId": "c", "name": name, "kind": "search",
+                "locations": [], "rawInput": input }, "options": [] });
+            let p: PermissionParams = serde_json::from_value(raw.clone()).unwrap();
+            let r = p.approval_request(session.clone(), &raw, None);
+            (r.tool, r.paths)
+        };
+        let reads = |tool: &str, path: &str| (tool.to_owned(), vec![path.to_owned()]);
+        assert_eq!(
+            request("grep", json!({"pattern": "a|b"})),
+            reads("Grep", ".")
+        );
+        assert_eq!(
+            request("grep", json!({"pattern": "/etc", "path": "/etc"})),
+            reads("Grep", "/etc")
+        );
+        assert_eq!(
+            request("glob", json!({"pattern": "src/**/*.rs"})),
+            reads("Glob", ".")
+        );
+        for (name, input) in [
+            ("glob", json!({"pattern": "/etc/*"})),
+            ("glob", json!({"pattern": "../*"})),
+            ("glob", json!({"pattern": "C:/*"})),
+            ("grep", json!({"pattern": "x", "dir": "/etc"})),
+            ("grep", json!({"pattern": "x", "path": ["/etc"]})),
+            ("grep", json!({})),
+        ] {
+            assert_eq!(request(name, input.clone()).0, name, "{input}");
+        }
     }
 
     #[test]

@@ -120,6 +120,21 @@ const GIT_READ: &[&str] = &[
     "rev-parse",
     "ls-files",
     "blame",
+    "merge-base",
+    "check-ignore",
+];
+
+/// `git branch` options that only list; a name beside them would make or move a branch.
+const GIT_BRANCH_LISTS: &[&str] = &[
+    "--show-current",
+    "--list",
+    "--all",
+    "--remotes",
+    "--verbose",
+    "-a",
+    "-r",
+    "-v",
+    "-vv",
 ];
 
 /// `find` options before the starting points.
@@ -645,6 +660,9 @@ const READ_ONLY: &[&str] = &[
     "true",
     "false",
     "exit",
+    ":",
+    // Prints where programs are.
+    "which",
     // `command -v`/`-V` only: every other `command` line is unwrapped (D-073).
     "command",
     "find",
@@ -673,8 +691,9 @@ const READ_ONLY: &[&str] = &[
 /// Claude Code, which never asks about those; `None` for anything else. The caller
 /// still checks every returned path, so reading outside the workspace still asks.
 pub(crate) fn read_only(s: &Simple) -> Option<Vec<String>> {
-    let program = s.args.first()?;
-    if !READ_ONLY.contains(&program.as_str()) || s.dynamic || !s.writes.is_empty() {
+    let program = s.args.first()?.as_str();
+    let known = READ_ONLY.contains(&program) || asks_version(s) || parses_only(s);
+    if !known || s.dynamic || !s.writes.is_empty() {
         return None;
     }
     let named = builtin(s).ok()?;
@@ -688,6 +707,25 @@ pub(crate) fn read_only(s: &Simple) -> Option<Vec<String>> {
             .chain(s.reads.iter().cloned())
             .collect(),
     )
+}
+
+/// `python3 --version`: the first thing agents run in a new project. Only programs that
+/// take it from no file of the project; `cargo --version` can start the project's own
+/// toolchain.
+fn asks_version(s: &Simple) -> bool {
+    let [program, option] = s.args.as_slice() else {
+        return false;
+    };
+    match program.as_str() {
+        "python" | "python3" => matches!(option.as_str(), "--version" | "-V"),
+        "node" => matches!(option.as_str(), "--version" | "-v"),
+        _ => false,
+    }
+}
+
+/// `node --check a.js` reads the file and runs nothing of it.
+fn parses_only(s: &Simple) -> bool {
+    matches!(s.args.as_slice(), [node, check, ..] if node == "node" && check == "--check")
 }
 
 /// `python -m unittest` options that only choose and report tests.
@@ -800,9 +838,10 @@ fn builtin(s: &Simple) -> Result<args::Parsed, String> {
         "findstr" => return findstr(rest),
         // These only print, or only test files and strings (#486); a redirect is
         // checked as a write on its own.
-        "echo" | "printf" | "command" | "test" | "[" | "true" | "false" | "exit" => {
+        "echo" | "printf" | "command" | "test" | "[" | "true" | "false" | "exit" | ":" => {
             return Ok(args::Parsed::default());
         }
+        _ if asks_version(s) => return Ok(args::Parsed::default()),
         "cd" | "Set-Location" => {
             return cd_target(s)
                 .map(|dir| args::Parsed {
@@ -830,6 +869,39 @@ fn builtin(s: &Simple) -> Result<args::Parsed, String> {
                         }) =>
                 {
                     Ok(args::Parsed::default())
+                }
+                [m, module, tail @ ..] if m == "-m" && module == "mypy" => {
+                    commands::spec("mypy", None).map_or_else(
+                        || Err("is not a routine command".into()),
+                        |spec| args::parse(spec, tail),
+                    )
+                }
+                // `-W error`: a word only. `error::a.B` loads the module `a`.
+                [w, action, tail @ ..]
+                    if w == "-W" && action.bytes().all(|b| b.is_ascii_lowercase()) =>
+                {
+                    builtin(&Simple {
+                        args: std::iter::once(program.to_owned())
+                            .chain(tail.iter().cloned())
+                            .collect(),
+                        ..s.clone()
+                    })
+                }
+                _ => Err("is not a routine command".into()),
+            };
+        }
+        // `--check` only parses the files; `--test` runs the project's tests, as
+        // `npm test` does. Any other option can load code.
+        "node" => {
+            return match rest {
+                [mode, files @ ..]
+                    if (mode == "--test" || (mode == "--check" && !files.is_empty()))
+                        && files.iter().all(|f| !f.starts_with('-')) =>
+                {
+                    Ok(args::Parsed {
+                        reads: files.to_vec(),
+                        ..args::Parsed::default()
+                    })
                 }
                 _ => Err("is not a routine command".into()),
             };
@@ -885,9 +957,12 @@ fn git(args: &[String]) -> Result<args::Parsed, String> {
         return Err("writes a file".into());
     }
     let sub = sub.as_str();
-    let branch =
-        sub == "branch" && (rest.is_empty() || (rest.len() == 1 && rest[0] == "--show-current"));
-    if branch {
+    let lists = match sub {
+        "branch" => rest.iter().all(|a| GIT_BRANCH_LISTS.contains(&a.as_str())),
+        "worktree" => matches!(rest, [list] if list == "list"),
+        _ => false,
+    };
+    if lists {
         return Ok(args::Parsed::default());
     }
     if !GIT_READ.contains(&sub) {
@@ -1277,6 +1352,12 @@ mod tests {
             "test -f notes.txt",
             "python3 -m unittest",
             "python3 -m unittest -v test_cart",
+            "python3 -W error -m unittest -v",
+            "python3 -m mypy --strict src",
+            "mypy --strict src",
+            "rustfmt --check --edition 2024 src/main.rs",
+            "node --test",
+            "node --test test/a.test.js",
             "python -m pytest -q tests",
             "test -s out/report.txt",
             "cargo test && git status",

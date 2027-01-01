@@ -3598,6 +3598,26 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   from the approved plan is no longer recognised as such there, as for Claude and Codex.
   macOS and Linux stay as they are.
 
+## D-148 — A read of `*.py` is judged by the files it matches
+*2026-12-26 · maintainer · amends D-056*
+
+- **Context:** reading commands do not ask (D-056), but any `*` in one did: what the shell
+  makes of it is known only at run time. In five live runs the user had to allow
+  `cat *.py`, `ls test*` or `grep --include=*.py` almost every time.
+- **Options:** (a) let a pattern pass when the text before it is inside the project; (b) look
+  up what it matches now and judge the command as if those names were written out.
+- **Challenge:** (a) is one line, but a matched name can be a link that leads out, an option
+  (`-o…`), or a program for `sed`. (b) can be out of date when a file appears between the
+  check and the run; the same holds today for a plain name that turns into a link.
+- **Decision:** (b), for `*` and `?` in a command that then only reads.
+  - Each match has to be one of the files read; otherwise it asks as before.
+  - Hidden files count as matched, because some shells match them. One the rules refuse
+    makes it ask, not fail: perhaps this shell leaves it out.
+  - `**`, `[…]`, brace lists, `..` after a pattern, a folder outside the project, more than
+    1000 matches and a pattern behind a wrapper (`timeout 5 cat *.py`) still ask.
+- **Consequences:** a check reads folder listings inside the project. Commands that write or
+  run something ask as before.
+
 ## D-149 — Chef is woken only when there is something to decide
 *2026-12-28 · maintainer · amends D-046, D-063*
 
@@ -3968,3 +3988,26 @@ where they name Go packages or types, read the matching crate (`internal/<x>` �
   the routine ones still run unasked. In plan mode only reads run. An `allow` rule in Qwen's
   own settings no longer skips the question. A system settings file of an administrator is
   not read in OpenChef's sessions.
+
+## D-170 — Fewer questions about commands that change nothing
+*2026-12-31 · maintainer · amends D-056, D-097, D-144*
+
+- **Context:** the live trials of December hold 1,007 questions about commands. 254 of them
+  went to Chef, which pays each with its quota, and Chef's own commands caused 305. Half of
+  Chef's came from one gap: its file tool reads a task's worktree freely (D-097), its shell
+  asked for the same files. Many others were `python3 --version`, `which` or
+  `node --check`.
+- **Options:** (a) Chef decides more by itself; (b) name the commands that change nothing.
+- **Challenge:** each name on the list also holds in plan mode, so a wrong one is a way
+  around it. `cargo --version` can start a toolchain that the project names, and
+  `python3 -W error::a.B` loads the module `a`.
+- **Decision:** (b).
+  - Chef's shell reads task worktrees as its file tool does. A link that leads out, writing,
+    running something, and git there stay as they were.
+  - Reads: `python3 --version`, `node --version`, `which`, `node --check`, `:`, and git's
+    `merge-base`, `check-ignore`, `worktree list` and the listing options of `branch`.
+  - Routine, as the project's other checks: `node --test`, `mypy`, `rustfmt`, and
+    `python3 -W <word> -m unittest`.
+  - OpenCode's `grep` and `glob` are searches of the folder they name.
+- **Consequences:** a program written into the command line (`python3 - <<EOF`,
+  `python3 -c`) still asks. It is the largest group left.

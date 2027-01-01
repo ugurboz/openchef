@@ -9,7 +9,7 @@ use openchef_runtime::INVARIANT_DENY_RULES;
 
 use crate::risk::{after_cd, at_root, cd_target, git_c, is_git};
 use crate::rule::{is_edit, is_read, within};
-use crate::shell::{Simple, split};
+use crate::shell::{Simple, Word, quote, split};
 use crate::{Error, Policy, Rule, pathguard};
 
 /// The rule name of a command line that only reads and prints (D-056).
@@ -119,7 +119,7 @@ pub struct Evaluator {
     private: Vec<PathBuf>,
     /// The built-in deny rules (history-rewriting git, protected directories).
     invariant: Vec<Rule>,
-    /// Where other agents work ([`Evaluator::without_git_in`]).
+    /// Where other agents work ([`Evaluator::checking`]).
     agents: Option<PathBuf>,
 }
 
@@ -191,10 +191,11 @@ impl Evaluator {
         self
     }
 
-    /// The same evaluator, refusing git in `agents`, where other agents work: one can
+    /// The same evaluator for one that checks the work in `agents`, where other agents
+    /// work. It reads there without a question (#509, D-170), and runs no git: an agent can
     /// rewrite its `.git` file or make a repository, whose settings name commands git runs.
     #[must_use]
-    pub fn without_git_in(mut self, agents: &Path) -> Self {
+    pub fn checking(mut self, agents: &Path) -> Self {
         self.agents = Some(agents.to_path_buf());
         self
     }
@@ -446,14 +447,11 @@ impl Evaluator {
             };
         }
         if s.dynamic && !any_command {
-            let v = Verdict::new(
-                Decision::Ask,
-                format!("{:?} is only known at run time", s.line()),
-            );
-            return Step::Weigh {
-                verdict: worse(worst, v),
+            let why = format!("{:?} is only known at run time", s.line());
+            return self.reads_matches(s, dir).unwrap_or(Step::Weigh {
+                verdict: worse(worst, Verdict::new(Decision::Ask, why)),
                 by_rule: false,
-            };
+            });
         }
         if first(&self.policy.allow, matches).is_none() {
             let reads =
@@ -480,6 +478,62 @@ impl Evaluator {
             verdict: worst,
             by_rule: true,
         }
+    }
+
+    /// The verdict on a command with file patterns when all it does is read what they
+    /// match in `dir` now (D-148); `None` when it does more or that cannot be told.
+    fn reads_matches(&self, s: &Simple, dir: &Path) -> Option<Step> {
+        let (mut args, mut matched) = (Vec::new(), Vec::new());
+        let ours = |folder: &Path| {
+            pathguard::is_within(&self.workspace, folder).unwrap_or(false) || self.in_agents(folder)
+        };
+        for w in &s.globbed {
+            match w {
+                Word::Plain(a) => args.push(a.clone()),
+                Word::Pattern(p) => {
+                    let files = crate::glob::expand(p, dir, ours)?;
+                    if files.is_empty() {
+                        args.push(p.clone()); // the shell leaves it as it is
+                    }
+                    args.extend(files.iter().cloned());
+                    matched.extend(files);
+                }
+            }
+        }
+        // Split again as the shell gets it, so nothing that looks at the words is skipped.
+        let line: Vec<String> = args.iter().map(|a| quote(a)).collect();
+        let Ok([known]) = <[Simple; 1]>::try_from(split(&line.join(" ")).ok()?) else {
+            return None;
+        };
+        let known = Simple {
+            writes: s.writes.clone(),
+            reads: s.reads.clone(),
+            ..known
+        };
+        // A name can be an option (`-o…`), a program for sed or the file uniq writes:
+        // each has to be one of the files read.
+        let reads = crate::risk::read_only(&known).filter(|_| !is_git(&known))?;
+        if known.args != args || !matched.iter().all(|m| reads.contains(m)) {
+            return None;
+        }
+        Some(match self.simple(&known, dir) {
+            // Perhaps only a shell that matches hidden files reads the refused one.
+            Step::Deny(verdict) => Step::Weigh {
+                verdict: Verdict {
+                    decision: Decision::Ask,
+                    ..verdict
+                },
+                by_rule: false,
+            },
+            read @ (Step::Weigh { .. } | Step::Reads(_)) => read,
+        })
+    }
+
+    /// Whether `p` leads into the folder where other agents work.
+    fn in_agents(&self, p: &Path) -> bool {
+        self.agents
+            .as_deref()
+            .is_some_and(|agents| pathguard::is_within(agents, p).unwrap_or(false))
     }
 
     /// A path a command names, made absolute.
@@ -609,6 +663,10 @@ impl Evaluator {
         }
         if let Some(r) = first(&self.policy.allow, matcher(&judged)) {
             return Ok(Verdict::by(Decision::Allow, r.raw.clone(), ""));
+        }
+        // A link that leads out of there does not count.
+        if is_read(tool) && self.in_agents(&given) {
+            return Ok(Verdict::allow());
         }
         if anywhere && let Some(what) = self.guarded(&resolved, &given, inside) {
             // A sandbox bounds what the agent can reach, so these paths need no

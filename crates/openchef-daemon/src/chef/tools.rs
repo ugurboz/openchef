@@ -177,16 +177,6 @@ impl ChefTools {
         self.check(&at, req).unwrap_or_else(Outcome::Refuse)
     }
 
-    /// Whether `request` only reads files, all inside OpenChef's task worktrees.
-    fn reads_worktree(&self, request: &openchef_permissions::Request) -> bool {
-        openchef_permissions::is_read(&request.tool)
-            && !request.paths.is_empty()
-            && request.paths.iter().all(|p| {
-                openchef_permissions::pathguard::is_within(&self.policies.worktrees, p)
-                    .unwrap_or(false)
-            })
-    }
-
     /// Whether an edit no rule allowed touches a project file that runs commands by itself
     /// (`.husky`, `.vscode` …). Chef's edit is live at once, unlike a task's, which is
     /// reviewed first: the user decides, as in Claude Code. A path that cannot be
@@ -230,7 +220,8 @@ impl ChefTools {
             self.policies.private.clone(),
         )
         .ok()?
-        .with_scope(scope(&at.folder));
+        .with_scope(scope(&at.folder))
+        .checking(&self.policies.worktrees);
         let v = eval.evaluate(&permission_request(req));
         (v.decision == Verdict::Deny && v.reason == PLAN_READ_ONLY).then_some(at.folder)
     }
@@ -262,7 +253,7 @@ impl ChefTools {
         )
         .map_err(|e| e.to_string())?
         .with_scope(scope(&at.folder))
-        .without_git_in(&self.policies.worktrees);
+        .checking(&self.policies.worktrees);
         let request = permission_request(req);
         let v = eval.evaluate(&request);
         let ask_user = || {
@@ -290,8 +281,6 @@ impl ChefTools {
                 let rule = v.rule.map_or_else(String::new, |r| format!(" ({r})"));
                 return Err(format!("OpenChef refused this: {}{rule}.", v.reason));
             }
-            // #509: reading a task's worktree is checking the work, never the user's call.
-            Verdict::Ask if self.reads_worktree(&request) => return Ok(Outcome::Run),
             Verdict::Ask if !away => return ask_user(),
             Verdict::Ask => {}
         }
@@ -748,6 +737,26 @@ mod tests {
             let out = decide(&t, req("Read", RequestKind::Tool, None, Some(&link))).await;
             assert!(!out.allow, "a link out of the worktree is not the worktree");
             assert_eq!(q.asked().len(), 2);
+            // The shell reads there as the file tool does (D-170).
+            let task = task.display();
+            let sh = |c: String| req("Bash", RequestKind::Command, Some(&c), None);
+            for line in [
+                format!("cd {task} && ls -la && sed -n 1,5p hello.py"),
+                format!("cd {task} && cat *.py | head -5"),
+                format!("cat {task}/hello.py; wc -l {task}/*.py"),
+            ] {
+                assert!(decide(&t, sh(line.clone())).await.allow, "{line}");
+            }
+            assert_eq!(q.asked().len(), 2, "those asked nobody");
+            for line in [
+                format!("cat {task}/key"),
+                format!("cd {task} && cat *"),
+                format!("cd {task} && python3 hello.py"),
+                format!("cd {task} && cat hello.py > other.py"),
+                format!("ls {task}/../../.."),
+            ] {
+                assert!(!decide(&t, sh(line.clone())).await.allow, "{line}");
+            }
         }
     }
 
@@ -776,7 +785,7 @@ mod tests {
             std::fs::create_dir_all(Path::new(&ws).join(".git")).unwrap();
             assert!(decide(&t, bash("git diff main...openchef/abc")).await.allow);
             let d = decide(&t, bash(&format!("cd '{task}' && ls"))).await;
-            assert_eq!(d.allow, !away, "{mode:?} {d:?}");
+            assert!(d.allow, "{mode:?} {d:?}");
         }
     }
 
